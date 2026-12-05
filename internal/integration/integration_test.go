@@ -133,6 +133,14 @@ func newTestEnvWithLogger(t *testing.T, log *slog.Logger) *testEnv {
 	db, err := repository.Open(cfg)
 	require.NoError(t, err)
 	require.NoError(t, repository.Migrate(db))
+	if driver == "postgres" {
+		// The PostgreSQL job shares one database across the whole package
+		// (unlike the per-test SQLite temp file), so every env must start
+		// from a clean slate or rows leak between tests.
+		require.NoError(t, db.Exec(`TRUNCATE TABLE users, auth_identities, oauth_transactions,
+			email_verification_codes, refresh_tokens, admin_github_users, app_versions,
+			update_url_logs, webdav_credential_logs, audit_logs RESTART IDENTITY CASCADE`).Error)
+	}
 	repos := repository.New(db)
 
 	issuer, err := jwt.NewIssuer(cfg.JWT.Secret, cfg.JWT.Issuer)

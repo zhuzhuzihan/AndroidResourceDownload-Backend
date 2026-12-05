@@ -129,21 +129,21 @@ func (AppVersion) TableName() string { return "app_versions" }
 
 // UpdateURLLog mirrors 后端.md §14.7.
 type UpdateURLLog struct {
-	ID           string    `gorm:"primaryKey;size:36" json:"id"`
-	UserID       *string   `gorm:"size:36;index" json:"user_id,omitempty"`
-	VersionCode  *int64    `json:"version_code,omitempty"`
+	ID          string  `gorm:"primaryKey;size:36" json:"id"`
+	UserID      *string `gorm:"size:36;index" json:"user_id,omitempty"`
+	VersionCode *int64  `json:"version_code,omitempty"`
 	// EncryptedURL stores a non-reversible digest of the issuance string
 	// ("sha256:<hex>"), never the issuance itself: the raw value is a
 	// single-use bearer token for POST /update/resolve.
-	EncryptedURL string    `gorm:"type:text" json:"encrypted_url"`
-	Resolved     bool      `gorm:"not null;default:false;index:idx_uul_resolved_created,priority:1" json:"resolved"`
+	EncryptedURL string `gorm:"type:text" json:"encrypted_url"`
+	Resolved     bool   `gorm:"not null;default:false;index:idx_uul_resolved_created,priority:1" json:"resolved"`
 	// JTI is unique: the index (not just the pre-insert check) arbitrates
 	// concurrent resolves of the same issuance.
-	JTI          *string   `gorm:"size:64;uniqueIndex" json:"jti,omitempty"`
-	KeyType      *string   `gorm:"size:64" json:"key_type,omitempty"`
-	IP           *string   `gorm:"size:64" json:"ip,omitempty"`
-	UserAgent    *string   `gorm:"type:text" json:"user_agent,omitempty"`
-	CreatedAt    time.Time `gorm:"index;index:idx_uul_resolved_created,priority:2" json:"created_at"`
+	JTI       *string   `gorm:"size:64;uniqueIndex" json:"jti,omitempty"`
+	KeyType   *string   `gorm:"size:64" json:"key_type,omitempty"`
+	IP        *string   `gorm:"size:64" json:"ip,omitempty"`
+	UserAgent *string   `gorm:"type:text" json:"user_agent,omitempty"`
+	CreatedAt time.Time `gorm:"index;index:idx_uul_resolved_created,priority:2" json:"created_at"`
 }
 
 func (UpdateURLLog) TableName() string { return "update_url_logs" }
@@ -164,19 +164,19 @@ func (WebDAVCredentialLog) TableName() string { return "webdav_credential_logs" 
 
 // AuditLog mirrors 后端.md §14.9.
 type AuditLog struct {
-	ID           string    `gorm:"primaryKey;size:36" json:"id"`
-	UserID       *string   `gorm:"size:36;index" json:"user_id,omitempty"`
-	Action       string    `gorm:"size:50;not null;index;index:idx_al_action_created,priority:1" json:"action"`
-	ResourceType *string   `gorm:"size:50" json:"resource_type,omitempty"`
-	Method       *string   `gorm:"size:20" json:"method,omitempty"`
-	Path         *string   `gorm:"type:text" json:"path,omitempty"`
-	StatusCode   *int      `json:"status_code,omitempty"`
+	ID           string  `gorm:"primaryKey;size:36" json:"id"`
+	UserID       *string `gorm:"size:36;index" json:"user_id,omitempty"`
+	Action       string  `gorm:"size:50;not null;index;index:idx_al_action_created,priority:1" json:"action"`
+	ResourceType *string `gorm:"size:50" json:"resource_type,omitempty"`
+	Method       *string `gorm:"size:20" json:"method,omitempty"`
+	Path         *string `gorm:"type:text" json:"path,omitempty"`
+	StatusCode   *int    `json:"status_code,omitempty"`
 	// Detail carries the per-event extras (login method, masked email, failure
 	// reason) as a bounded "key=value" string.
-	Detail       *string   `gorm:"type:text" json:"detail,omitempty"`
-	IP           *string   `gorm:"size:64" json:"ip,omitempty"`
-	UserAgent    *string   `gorm:"type:text" json:"user_agent,omitempty"`
-	CreatedAt    time.Time `gorm:"index;index:idx_al_action_created,priority:2" json:"created_at"`
+	Detail    *string   `gorm:"type:text" json:"detail,omitempty"`
+	IP        *string   `gorm:"size:64" json:"ip,omitempty"`
+	UserAgent *string   `gorm:"type:text" json:"user_agent,omitempty"`
+	CreatedAt time.Time `gorm:"index;index:idx_al_action_created,priority:2" json:"created_at"`
 }
 
 func (AuditLog) TableName() string { return "audit_logs" }

@@ -161,6 +161,23 @@ func TestRejectsUnknownEmailMode(t *testing.T) {
 	assert.Contains(t, err.Error(), "email.mode")
 }
 
+func TestSmtpEnvAliases(t *testing.T) {
+	t.Setenv("APP_ENV", "dev")
+	// The documented SMTP_* names must bind (the default key→env mapping
+	// would only read EMAIL_SMTP_*).
+	t.Setenv("EMAIL_MODE", "smtp")
+	t.Setenv("SMTP_HOST", "smtp.example.net")
+	t.Setenv("SMTP_PORT", "587")
+	t.Setenv("SMTP_FROM", "no-reply@example.net")
+	t.Setenv("SMTP_TLS", "starttls")
+	cfg, err := Load("")
+	require.NoError(t, err)
+	assert.Equal(t, "smtp.example.net", cfg.Email.SMTP.Host)
+	assert.Equal(t, 587, cfg.Email.SMTP.Port)
+	assert.Equal(t, "no-reply@example.net", cfg.Email.SMTP.From)
+	assert.Equal(t, "starttls", cfg.Email.SMTP.TLS)
+}
+
 func TestTrustedProxiesDefaultToLoopback(t *testing.T) {
 	t.Setenv("APP_ENV", "dev")
 	cfg, err := Load("")

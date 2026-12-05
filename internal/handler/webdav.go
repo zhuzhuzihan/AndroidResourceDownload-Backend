@@ -17,8 +17,8 @@ import (
 
 // WebDAVHandler exposes the /webdav/* endpoints.
 type WebDAVHandler struct {
-	svc            *service.CredentialService
-	log            *slog.Logger
+	svc *service.CredentialService
+	log *slog.Logger
 	// allowPlaintext gates the legacy plaintext branch (webdav.allow-plaintext).
 	allowPlaintext bool
 }

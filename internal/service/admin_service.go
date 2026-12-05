@@ -147,7 +147,7 @@ func (s *AdminService) IssuanceStats(days int) (dto.IssuanceStats, error) {
 	if days <= 0 || days > 90 {
 		return dto.IssuanceStats{}, errors.New("admin_service: days must be 1..90")
 	}
-	since := time.Now().UTC().Truncate(24 * time.Hour).AddDate(0, 0, -(days - 1))
+	since := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -(days - 1))
 	byDay := map[string]*dto.DayStat{}
 	day := func(t time.Time) *dto.DayStat {
 		k := t.UTC().Format("2006-01-02")

@@ -5,7 +5,8 @@ Flutter Web 管理后台，只调 `/api/v1/admin/*`（契约见 `docs/ADMIN_API_
 ## 工具链（钉死）
 
 - Flutter 版本见 `.fvmrc`（当前 3.47.7）；`material_3_expressive` 精确钉
-  `pubspec.yaml`（当前 1.1.6，无 `^`）。
+  `pubspec.yaml`（当前 1.1.6，无 `^`），`material_ui` 精确钉 1.7.0
+  （≥1.8 会与 `material_new_shapes` 冲突导致 `flutter build web` 失败）。
 - 注意该包要求 `import package:material_ui/material_ui.dart`，
   **不要** `import package:flutter/material.dart`。
 

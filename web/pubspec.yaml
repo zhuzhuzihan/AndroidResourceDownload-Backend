@@ -11,6 +11,12 @@ dependencies:
     sdk: flutter
   # Exact pin per repo policy (AGENTS.md Crypto Rules / plan). No caret.
   material_3_expressive: 1.1.6
+  # Imported directly by lib/*, so it is pinned explicitly: material_ui >= 1.8
+  # re-exports RoundedPolygon, which collides with material_new_shapes inside
+  # material_3_expressive 1.1.6 and breaks `flutter build web`
+  # ("'RoundedPolygon' is imported from both ..."). 1.7.0 is the newest release
+  # without that export; re-evaluate when material_3_expressive is bumped.
+  material_ui: 1.7.0
   http: ^1.2.0
 
 dev_dependencies:

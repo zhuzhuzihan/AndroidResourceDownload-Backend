@@ -14,21 +14,21 @@ const androidOAuthCallbackURI = "com.resdownload.android://oauth/callback"
 
 // Config is the fully parsed runtime configuration.
 type Config struct {
-	App               AppConfig        `mapstructure:"app"`
-	Server            ServerConfig     `mapstructure:"server"`
-	Database          DatabaseConfig   `mapstructure:"database"`
-	JWT               JWTConfig        `mapstructure:"jwt"`
-	Github            GithubConfig     `mapstructure:"github"`
-	Qq                QqConfig         `mapstructure:"qq"`
-	Email             EmailConfig      `mapstructure:"email"`
-	WebDAV            WebDAVConfig     `mapstructure:"webdav"`
-	Credential        CredentialConfig `mapstructure:"credential"`
-	Update            UpdateConfig     `mapstructure:"update"`
+	App        AppConfig        `mapstructure:"app"`
+	Server     ServerConfig     `mapstructure:"server"`
+	Database   DatabaseConfig   `mapstructure:"database"`
+	JWT        JWTConfig        `mapstructure:"jwt"`
+	Github     GithubConfig     `mapstructure:"github"`
+	Qq         QqConfig         `mapstructure:"qq"`
+	Email      EmailConfig      `mapstructure:"email"`
+	WebDAV     WebDAVConfig     `mapstructure:"webdav"`
+	Credential CredentialConfig `mapstructure:"credential"`
+	Update     UpdateConfig     `mapstructure:"update"`
 	// Email login is gated by AdminEmailDomains (ADMIN) and UserEmailDomains
 	// (USER) only; see RoleService.
-	AdminEmailDomains []string         `mapstructure:"admin-email-domains"`
-	UserEmailDomains  []string         `mapstructure:"user-email-domains"`
-	RateLimit         RateLimitConfig  `mapstructure:"ratelimit"`
+	AdminEmailDomains []string        `mapstructure:"admin-email-domains"`
+	UserEmailDomains  []string        `mapstructure:"user-email-domains"`
+	RateLimit         RateLimitConfig `mapstructure:"ratelimit"`
 }
 
 type AppConfig struct {
@@ -37,14 +37,14 @@ type AppConfig struct {
 }
 
 type ServerConfig struct {
-	Port                int      `mapstructure:"port"`
-	ReadTimeoutSeconds  int      `mapstructure:"read-timeout-seconds"`
-	WriteTimeoutSeconds int      `mapstructure:"write-timeout-seconds"`
+	Port                int `mapstructure:"port"`
+	ReadTimeoutSeconds  int `mapstructure:"read-timeout-seconds"`
+	WriteTimeoutSeconds int `mapstructure:"write-timeout-seconds"`
 	// TrustedProxies lists the CIDRs of reverse proxies whose
 	// X-Forwarded-For / X-Real-IP headers may be trusted. Gin's default is
 	// "trust everything", which lets any caller forge the client IP used for
 	// rate limiting and audit rows, so it must be configured explicitly.
-	TrustedProxies      []string `mapstructure:"trusted-proxies"`
+	TrustedProxies []string `mapstructure:"trusted-proxies"`
 }
 
 type DatabaseConfig struct {
@@ -72,7 +72,7 @@ type GithubConfig struct {
 	Mock                     bool   `mapstructure:"mock"`
 	// AppEnv mirrors app.env so the GitHub client can refuse mock mode in
 	// prod without carrying the whole Config. Populated by Load.
-	AppEnv                   string `mapstructure:"-"`
+	AppEnv string `mapstructure:"-"`
 }
 
 type QqConfig struct {
@@ -82,11 +82,11 @@ type QqConfig struct {
 }
 
 type EmailConfig struct {
-	Mode               string     `mapstructure:"mode"`
-	OtpTTLSeconds      int        `mapstructure:"otp-ttl-seconds"`
-	OtpMaxAttempts     int        `mapstructure:"otp-max-attempts"`
+	Mode           string `mapstructure:"mode"`
+	OtpTTLSeconds  int    `mapstructure:"otp-ttl-seconds"`
+	OtpMaxAttempts int    `mapstructure:"otp-max-attempts"`
 	// SendTimeoutSeconds bounds one SMTP delivery attempt.
-	SendTimeoutSeconds int        `mapstructure:"send-timeout-seconds"`
+	SendTimeoutSeconds int `mapstructure:"send-timeout-seconds"`
 	// MaxConcurrentSends caps in-flight SMTP sessions.
 	MaxConcurrentSends int        `mapstructure:"max-concurrent-sends"`
 	SMTP               SMTPConfig `mapstructure:"smtp"`
@@ -100,7 +100,7 @@ type SMTPConfig struct {
 	From     string `mapstructure:"from"`
 	// TLS is implicit | starttls | none; empty infers it from the port
 	// (465 implicit, 587 starttls, anything else plaintext).
-	TLS      string `mapstructure:"tls"`
+	TLS string `mapstructure:"tls"`
 }
 
 type WebDAVConfig struct {
@@ -112,7 +112,7 @@ type WebDAVConfig struct {
 	// AllowPlaintext keeps the legacy plaintext credential branch (clients that
 	// do not send clientPublicKey) available. Set it to false once every
 	// client uses the ECDH envelope.
-	AllowPlaintext            bool                   `mapstructure:"allow-plaintext"`
+	AllowPlaintext bool `mapstructure:"allow-plaintext"`
 }
 
 type WebDAVCredentialConfig struct {
@@ -249,9 +249,16 @@ func bindEnvs(v *viper.Viper) {
 	_ = v.BindEnv("user-email-domains")
 
 	// Documented aliases (.env.example) that do not match the default
-	// key→env mapping (update.secret would otherwise read UPDATE_SECRET).
+	// key→env mapping (update.secret would otherwise read UPDATE_SECRET, and
+	// email.smtp.* would otherwise read EMAIL_SMTP_*).
 	_ = v.BindEnv("update.secret", "UPDATE_URL_SECRET", "UPDATE_SECRET")
 	_ = v.BindEnv("update.ttl-seconds", "UPDATE_URL_TTL_SECONDS", "UPDATE_TTL_SECONDS")
+	_ = v.BindEnv("email.smtp.host", "SMTP_HOST", "EMAIL_SMTP_HOST")
+	_ = v.BindEnv("email.smtp.port", "SMTP_PORT", "EMAIL_SMTP_PORT")
+	_ = v.BindEnv("email.smtp.username", "SMTP_USERNAME", "EMAIL_SMTP_USERNAME")
+	_ = v.BindEnv("email.smtp.password", "SMTP_PASSWORD", "EMAIL_SMTP_PASSWORD")
+	_ = v.BindEnv("email.smtp.from", "SMTP_FROM", "EMAIL_SMTP_FROM")
+	_ = v.BindEnv("email.smtp.tls", "SMTP_TLS", "EMAIL_SMTP_TLS")
 }
 
 func validate(cfg *Config) error {

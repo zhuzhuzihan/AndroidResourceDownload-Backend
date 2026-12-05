@@ -19,10 +19,10 @@ import (
 
 // UpdateService prepares and resolves encrypted update URLs.
 type UpdateService struct {
-	suite  *crypto.Suite
-	repo   *repository.AppVersionRepo
-	logs   *repository.UpdateLogRepo
-	ttl    time.Duration
+	suite *crypto.Suite
+	repo  *repository.AppVersionRepo
+	logs  *repository.UpdateLogRepo
+	ttl   time.Duration
 }
 
 // NewUpdateService constructs an UpdateService.

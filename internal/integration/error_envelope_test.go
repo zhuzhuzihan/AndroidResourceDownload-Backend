@@ -41,7 +41,7 @@ func TestErrorEnvelopesNeverUseZeroCode(t *testing.T) {
 		},
 		{
 			name: "duplicate version", method: http.MethodPost, path: "/api/v1/admin/versions",
-			body: map[string]any{"versionCode": 10, "versionName": "1.0.0", "targetUrl": "https://cdn.example.com/1.0.0.apk"},
+			body:  map[string]any{"versionCode": 10, "versionName": "1.0.0", "targetUrl": "https://cdn.example.com/1.0.0.apk"},
 			token: admin, status: http.StatusConflict, code: 30003,
 		},
 		{

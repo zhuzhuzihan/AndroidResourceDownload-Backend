@@ -24,22 +24,22 @@ import (
 // Deps is the bag of collaborators every handler needs. Built in main and
 // passed to RegisterRoutes.
 type Deps struct {
-	Config           *config.Config
-	Logger           *slog.Logger
-	JWTIssuer        *jwt.Issuer
-	Limiter          *ratelimit.InMemoryLimiter
-	Users            *repository.UserRepo
+	Config    *config.Config
+	Logger    *slog.Logger
+	JWTIssuer *jwt.Issuer
+	Limiter   *ratelimit.InMemoryLimiter
+	Users     *repository.UserRepo
 	// RateLimitEnabled mirrors ratelimit.enabled; when false the per-route
 	// limits are not installed.
 	RateLimitEnabled bool
 
-	Auth             *service.AuthService
-	Credentials      *service.CredentialService
-	Updates          *service.UpdateService
-	Tokens           *service.TokenService
-	GithubOAuth      *service.GithubOAuthService
-	Qq               *service.QqAuthService
-	Admin            *service.AdminService
+	Auth        *service.AuthService
+	Credentials *service.CredentialService
+	Updates     *service.UpdateService
+	Tokens      *service.TokenService
+	GithubOAuth *service.GithubOAuthService
+	Qq          *service.QqAuthService
+	Admin       *service.AdminService
 }
 
 // requiredRules are the rule names the routes below depend on. Registering a
