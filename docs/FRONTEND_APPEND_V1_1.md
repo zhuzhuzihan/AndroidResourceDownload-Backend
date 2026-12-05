@@ -6,6 +6,8 @@
 
 Android 使用后端实际路由和统一响应包络：
 
+- `POST /api/v1/auth/email/code`
+- `POST /api/v1/auth/email/login`
 - `GET /api/v1/auth/github/start`
 - `GET /api/v1/auth/github/callback`
 - `POST /api/v1/auth/github/complete`
@@ -17,7 +19,29 @@ Android 使用后端实际路由和统一响应包络：
 - `GET /api/v1/update/info`
 - `POST /api/v1/update/resolve`
 
-响应形态为 `{ "code": 0, "message": "ok", "data": ... }`。GitHub 和 QQ 的角色均以后端 `role` 为准。QQ 登录请求为 `{ "accessToken": "...", "openId": "..." }`，可选字段为 `deviceId`；后端必须向腾讯重新校验 access token、AppID 和 OpenID，不能信任客户端提交的身份字段。
+响应形态为 `{ "code": 0, "message": "ok", "data": ... }`。**先看 `code == 0`**：任何错误（含 400/409/410/429/502）都返回非零 `code`，`data` 为 `null`。GitHub 和 QQ 的角色均以后端 `role` 为准。QQ 登录请求为 `{ "accessToken": "...", "openId": "..." }`，可选字段为 `deviceId`；后端必须向腾讯重新校验 access token、AppID 和 OpenID，不能信任客户端提交的身份字段。
+
+### 邮箱验证码登录
+
+- `POST /api/v1/auth/email/code`：请求 `{ "email": "user@qq.com" }`；成功 `data: { "expiresIn": 300 }`。
+  邮箱域名必须在 `USER_EMAIL_DOMAINS`（普通用户）或 `ADMIN_EMAIL_DOMAINS`（管理员）内。
+  限流：同一邮箱 60 秒 1 次、同一 IP 每小时 10 次，超限返回 `429` + `code=40001` + `Retry-After`。
+  投递失败（`EMAIL_MODE=smtp` 时 SMTP 不可用）返回 `502` + `code=10009 email_send_failed`，
+  **不会**返回成功包络；此时该验证码已作废，需重新请求。
+- `POST /api/v1/auth/email/login`：请求 `{ "email": "...", "code": "123456", "deviceId": "可选" }`；
+  成功返回与 QQ/GitHub 相同的 `LoginResult`（`accessToken` / `refreshToken` / `expiresIn` / `user`）。
+  验证码 6 位、单次有效（并发兑换只有一个成功）、每码最多 `EMAIL_OTP_MAX_ATTEMPTS` 次尝试，
+  重新发码会作废旧码。错误码：`10004 email_domain_not_allowed`、`10005 invalid_email_code`、
+  `10006 email_code_expired`、`40001 rate_limited`（同一邮箱连续失败过多）。
+
+### GitHub OAuth 参数
+
+- `GET /api/v1/auth/github/start?code_challenge=<≥43 字符 base64url>&code_challenge_method=S256&app_state=<22–128 字符>`
+  缺少 `code_challenge_method=S256` 或参数不合法直接返回 `10007 github_auth_failed`。
+- `GET /api/v1/auth/github/callback` 由后端接收，只通过 deep link 回传一次性 `code`（默认 90 秒）与 `app_state`。
+- `POST /api/v1/auth/github/complete`：请求 `{ "code": "...", "codeVerifier": "<43–128 字符>", "deviceId": "可选" }`，
+  `code` 单次有效、PKCE verifier 必须与 start 时的 challenge 匹配。
+
 
 ## 安全边界
 

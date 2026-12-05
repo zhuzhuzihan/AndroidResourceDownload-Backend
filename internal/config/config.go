@@ -14,20 +14,21 @@ const androidOAuthCallbackURI = "com.resdownload.android://oauth/callback"
 
 // Config is the fully parsed runtime configuration.
 type Config struct {
-	App                 AppConfig        `mapstructure:"app"`
-	Server              ServerConfig     `mapstructure:"server"`
-	Database            DatabaseConfig   `mapstructure:"database"`
-	JWT                 JWTConfig        `mapstructure:"jwt"`
-	Github              GithubConfig     `mapstructure:"github"`
-	Qq                  QqConfig         `mapstructure:"qq"`
-	Email               EmailConfig      `mapstructure:"email"`
-	WebDAV              WebDAVConfig     `mapstructure:"webdav"`
-	Credential          CredentialConfig `mapstructure:"credential"`
-	Update              UpdateConfig     `mapstructure:"update"`
-	AllowedEmailDomains []string         `mapstructure:"allowed-email-domains"`
-	AdminEmailDomains   []string         `mapstructure:"admin-email-domains"`
-	UserEmailDomains    []string         `mapstructure:"user-email-domains"`
-	RateLimit           RateLimitConfig  `mapstructure:"ratelimit"`
+	App               AppConfig        `mapstructure:"app"`
+	Server            ServerConfig     `mapstructure:"server"`
+	Database          DatabaseConfig   `mapstructure:"database"`
+	JWT               JWTConfig        `mapstructure:"jwt"`
+	Github            GithubConfig     `mapstructure:"github"`
+	Qq                QqConfig         `mapstructure:"qq"`
+	Email             EmailConfig      `mapstructure:"email"`
+	WebDAV            WebDAVConfig     `mapstructure:"webdav"`
+	Credential        CredentialConfig `mapstructure:"credential"`
+	Update            UpdateConfig     `mapstructure:"update"`
+	// Email login is gated by AdminEmailDomains (ADMIN) and UserEmailDomains
+	// (USER) only; see RoleService.
+	AdminEmailDomains []string         `mapstructure:"admin-email-domains"`
+	UserEmailDomains  []string         `mapstructure:"user-email-domains"`
+	RateLimit         RateLimitConfig  `mapstructure:"ratelimit"`
 }
 
 type AppConfig struct {
@@ -36,9 +37,14 @@ type AppConfig struct {
 }
 
 type ServerConfig struct {
-	Port                int `mapstructure:"port"`
-	ReadTimeoutSeconds  int `mapstructure:"read-timeout-seconds"`
-	WriteTimeoutSeconds int `mapstructure:"write-timeout-seconds"`
+	Port                int      `mapstructure:"port"`
+	ReadTimeoutSeconds  int      `mapstructure:"read-timeout-seconds"`
+	WriteTimeoutSeconds int      `mapstructure:"write-timeout-seconds"`
+	// TrustedProxies lists the CIDRs of reverse proxies whose
+	// X-Forwarded-For / X-Real-IP headers may be trusted. Gin's default is
+	// "trust everything", which lets any caller forge the client IP used for
+	// rate limiting and audit rows, so it must be configured explicitly.
+	TrustedProxies      []string `mapstructure:"trusted-proxies"`
 }
 
 type DatabaseConfig struct {
@@ -64,6 +70,9 @@ type GithubConfig struct {
 	StateTTLSeconds          int    `mapstructure:"state-ttl-seconds"`
 	CompletionCodeTTLSeconds int    `mapstructure:"completion-code-ttl-seconds"`
 	Mock                     bool   `mapstructure:"mock"`
+	// AppEnv mirrors app.env so the GitHub client can refuse mock mode in
+	// prod without carrying the whole Config. Populated by Load.
+	AppEnv                   string `mapstructure:"-"`
 }
 
 type QqConfig struct {
@@ -73,10 +82,14 @@ type QqConfig struct {
 }
 
 type EmailConfig struct {
-	Mode           string     `mapstructure:"mode"`
-	OtpTTLSeconds  int        `mapstructure:"otp-ttl-seconds"`
-	OtpMaxAttempts int        `mapstructure:"otp-max-attempts"`
-	SMTP           SMTPConfig `mapstructure:"smtp"`
+	Mode               string     `mapstructure:"mode"`
+	OtpTTLSeconds      int        `mapstructure:"otp-ttl-seconds"`
+	OtpMaxAttempts     int        `mapstructure:"otp-max-attempts"`
+	// SendTimeoutSeconds bounds one SMTP delivery attempt.
+	SendTimeoutSeconds int        `mapstructure:"send-timeout-seconds"`
+	// MaxConcurrentSends caps in-flight SMTP sessions.
+	MaxConcurrentSends int        `mapstructure:"max-concurrent-sends"`
+	SMTP               SMTPConfig `mapstructure:"smtp"`
 }
 
 type SMTPConfig struct {
@@ -85,6 +98,9 @@ type SMTPConfig struct {
 	Username string `mapstructure:"username"`
 	Password string `mapstructure:"password"`
 	From     string `mapstructure:"from"`
+	// TLS is implicit | starttls | none; empty infers it from the port
+	// (465 implicit, 587 starttls, anything else plaintext).
+	TLS      string `mapstructure:"tls"`
 }
 
 type WebDAVConfig struct {
@@ -93,6 +109,10 @@ type WebDAVConfig struct {
 	Admin                     WebDAVCredentialConfig `mapstructure:"admin"`
 	UserCredentialTTLSeconds  int                    `mapstructure:"user-credential-ttl-seconds"`
 	AdminCredentialTTLSeconds int                    `mapstructure:"admin-credential-ttl-seconds"`
+	// AllowPlaintext keeps the legacy plaintext credential branch (clients that
+	// do not send clientPublicKey) available. Set it to false once every
+	// client uses the ECDH envelope.
+	AllowPlaintext            bool                   `mapstructure:"allow-plaintext"`
 }
 
 type WebDAVCredentialConfig struct {
@@ -135,6 +155,7 @@ func Load(path string) (*Config, error) {
 	if err := v.Unmarshal(cfg); err != nil {
 		return nil, fmt.Errorf("config: unmarshal: %w", err)
 	}
+	cfg.Github.AppEnv = cfg.App.Env
 	if err := validate(cfg); err != nil {
 		return nil, err
 	}
@@ -147,6 +168,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("server.port", 8080)
 	v.SetDefault("server.read-timeout-seconds", 15)
 	v.SetDefault("server.write-timeout-seconds", 30)
+	v.SetDefault("server.trusted-proxies", []string{"127.0.0.1/32", "::1/128"})
 	v.SetDefault("database.driver", "sqlite")
 	v.SetDefault("database.url", "data/dev.db")
 	v.SetDefault("database.max-open-conns", 20)
@@ -169,8 +191,11 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("email.mode", "console")
 	v.SetDefault("email.otp-ttl-seconds", 300)
 	v.SetDefault("email.otp-max-attempts", 5)
+	v.SetDefault("email.send-timeout-seconds", 15)
+	v.SetDefault("email.max-concurrent-sends", 8)
 	v.SetDefault("email.smtp.port", 465)
 	v.SetDefault("email.smtp.from", "no-reply@example.com")
+	v.SetDefault("email.smtp.tls", "")
 	v.SetDefault("webdav.base-url", "https://dav.example.com")
 	v.SetDefault("webdav.readonly.username", "readonly_user")
 	v.SetDefault("webdav.readonly.password", "readonly_password")
@@ -180,11 +205,11 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("webdav.admin.root-path", "/")
 	v.SetDefault("webdav.user-credential-ttl-seconds", 3600)
 	v.SetDefault("webdav.admin-credential-ttl-seconds", 900)
+	v.SetDefault("webdav.allow-plaintext", true)
 	v.SetDefault("credential.secret", "change-me-to-another-32-byte-random-string")
 	v.SetDefault("update.secret", "change-me-too-32-bytes")
 	v.SetDefault("update.ttl-seconds", 300)
 	v.SetDefault("ratelimit.enabled", true)
-	v.SetDefault("allowed-email-domains", []string{"qq.com"})
 	v.SetDefault("admin-email-domains", []string{})
 	v.SetDefault("user-email-domains", []string{"qq.com"})
 }
@@ -193,6 +218,7 @@ func bindEnvs(v *viper.Viper) {
 	keys := []string{
 		"app.env", "app.name",
 		"server.port", "server.read-timeout-seconds", "server.write-timeout-seconds",
+		"server.trusted-proxies",
 		"database.driver", "database.url",
 		"database.max-open-conns", "database.max-idle-conns", "database.conn-max-lifetime-minutes",
 		"jwt.secret", "jwt.access-ttl-seconds", "jwt.refresh-ttl-days", "jwt.issuer",
@@ -200,11 +226,14 @@ func bindEnvs(v *viper.Viper) {
 		"github.state-ttl-seconds", "github.completion-code-ttl-seconds", "github.mock",
 		"qq.app-id", "qq.me-url", "qq.user-info-url",
 		"email.mode", "email.otp-ttl-seconds", "email.otp-max-attempts",
+		"email.send-timeout-seconds", "email.max-concurrent-sends",
 		"email.smtp.host", "email.smtp.port", "email.smtp.username", "email.smtp.password", "email.smtp.from",
+		"email.smtp.tls",
 		"webdav.base-url",
 		"webdav.readonly.username", "webdav.readonly.password", "webdav.readonly.root-path",
 		"webdav.admin.username", "webdav.admin.password", "webdav.admin.root-path",
 		"webdav.user-credential-ttl-seconds", "webdav.admin-credential-ttl-seconds",
+		"webdav.allow-plaintext",
 		"credential.secret",
 		"update.secret", "update.ttl-seconds",
 		"ratelimit.enabled",
@@ -213,8 +242,9 @@ func bindEnvs(v *viper.Viper) {
 		_ = v.BindEnv(k)
 	}
 
-	// Comma-separated email-domain lists.
-	_ = v.BindEnv("allowed-email-domains")
+	// Comma-separated email-domain lists. allowed-email-domains was removed:
+	// it was parsed but never read, so operators who set only that key got
+	// 403 email_domain_not_allowed for every login.
 	_ = v.BindEnv("admin-email-domains")
 	_ = v.BindEnv("user-email-domains")
 
@@ -237,32 +267,142 @@ func validate(cfg *Config) error {
 	if cfg.Github.StateTTLSeconds <= 0 || cfg.Github.CompletionCodeTTLSeconds <= 0 {
 		return fmt.Errorf("config: github OAuth TTLs must be > 0")
 	}
-	if cfg.App.Env == "prod" && !cfg.Github.Mock {
-		if cfg.Github.ClientID == "" || cfg.Github.ClientSecret == "" {
-			return fmt.Errorf("config: GitHub client credentials are required in prod")
+	if err := validateEmail(&cfg.Email); err != nil {
+		return err
+	}
+	if !IsProd(cfg.App.Env) {
+		return nil
+	}
+
+	// Everything below only applies to prod. Mock mode used to short-circuit
+	// these checks, which turned one env var into both a validation bypass and
+	// a fixed-identity login.
+	if cfg.Github.Mock {
+		return fmt.Errorf("config: github.mock must be false in prod")
+	}
+	if cfg.Github.ClientID == "" || cfg.Github.ClientSecret == "" {
+		return fmt.Errorf("config: GitHub client credentials are required in prod")
+	}
+	if cfg.Qq.AppID == "" {
+		return fmt.Errorf("config: qq.app-id is required in prod")
+	}
+	for _, s := range []struct {
+		name  string
+		value string
+	}{
+		{"jwt.secret", cfg.JWT.Secret},
+		{"credential.secret", cfg.Credential.Secret},
+		{"update.secret", cfg.Update.Secret},
+	} {
+		if len(s.value) < 32 || strings.Contains(s.value, "change-me") {
+			return fmt.Errorf("config: %s must be a strong random value (>= 32 chars, not the placeholder) in prod", s.name)
 		}
-		if cfg.Qq.AppID == "" {
-			return fmt.Errorf("config: qq.app-id is required in prod")
+	}
+	callback, err := url.Parse(cfg.Github.RedirectURI)
+	if err != nil || callback.Scheme != "https" || callback.Host == "" {
+		return fmt.Errorf("config: github.redirect-uri must be an absolute HTTPS URL in prod")
+	}
+	if cfg.Github.AppRedirectURI != androidOAuthCallbackURI {
+		return fmt.Errorf("config: github.app-redirect-uri does not match the Android callback")
+	}
+	if !officialQqEndpoint(cfg.Qq.MeURL) || !officialQqEndpoint(cfg.Qq.UserInfoURL) {
+		return fmt.Errorf("config: qq.me-url and qq.user-info-url must be https://graph.qq.com endpoints in prod")
+	}
+	if strings.ToLower(strings.TrimSpace(cfg.Email.Mode)) != "smtp" {
+		return fmt.Errorf("config: email.mode must be smtp in prod (console writes login codes to the log)")
+	}
+	return validateWebDAV(cfg.WebDAV)
+}
+
+// IsProd reports whether the environment name selects production hardening.
+// Matching is case-insensitive so APP_ENV=production-style values cannot
+// silently skip validation.
+func IsProd(env string) bool {
+	return strings.EqualFold(strings.TrimSpace(env), "prod")
+}
+
+// validateEmail enforces a usable mail transport. Console mode writes the
+// login code to the log, so prod additionally requires SMTP (see validate).
+func validateEmail(cfg *EmailConfig) error {
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	switch mode {
+	case "console", "smtp":
+	default:
+		return fmt.Errorf("config: email.mode must be console or smtp")
+	}
+	if cfg.OtpTTLSeconds <= 0 || cfg.OtpMaxAttempts <= 0 {
+		return fmt.Errorf("config: email.otp-ttl-seconds and email.otp-max-attempts must be > 0")
+	}
+	if cfg.SendTimeoutSeconds <= 0 || cfg.MaxConcurrentSends <= 0 {
+		return fmt.Errorf("config: email.send-timeout-seconds and email.max-concurrent-sends must be > 0")
+	}
+	if mode == "smtp" {
+		if strings.TrimSpace(cfg.SMTP.Host) == "" {
+			return fmt.Errorf("config: email.smtp.host is required when email.mode=smtp")
 		}
-		for _, s := range []struct {
-			name  string
-			value string
-		}{
-			{"jwt.secret", cfg.JWT.Secret},
-			{"credential.secret", cfg.Credential.Secret},
-			{"update.secret", cfg.Update.Secret},
-		} {
-			if len(s.value) < 32 || strings.Contains(s.value, "change-me") {
-				return fmt.Errorf("config: %s must be a strong random value (>= 32 chars, not the placeholder) in prod", s.name)
-			}
+		if strings.TrimSpace(cfg.SMTP.From) == "" {
+			return fmt.Errorf("config: email.smtp.from is required when email.mode=smtp")
 		}
-		callback, err := url.Parse(cfg.Github.RedirectURI)
-		if err != nil || callback.Scheme != "https" || callback.Host == "" {
-			return fmt.Errorf("config: github.redirect-uri must be an absolute HTTPS URL in prod")
+		switch cfg.SMTP.Port {
+		case 25, 465, 587:
+		default:
+			return fmt.Errorf("config: email.smtp.port must be 25, 465 or 587")
 		}
-		if cfg.Github.AppRedirectURI != androidOAuthCallbackURI {
-			return fmt.Errorf("config: github.app-redirect-uri does not match the Android callback")
+		switch strings.ToLower(strings.TrimSpace(cfg.SMTP.TLS)) {
+		case "", "implicit", "starttls", "none":
+		default:
+			return fmt.Errorf("config: email.smtp.tls must be implicit, starttls or none")
+		}
+		if cfg.SMTP.Username != "" && cfg.SMTP.Password == "" {
+			return fmt.Errorf("config: email.smtp.password is required when email.smtp.username is set")
 		}
 	}
 	return nil
+}
+
+// officialQqEndpoint reports whether raw points at Tencent's identity API.
+// qq.me-url is the source of truth for OpenID verification, so a prod
+// deployment must not be able to point it at an arbitrary host.
+func officialQqEndpoint(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), "graph.qq.com")
+}
+
+// validateWebDAV rejects the shipped placeholder accounts in prod: they are
+// non-empty, so the credential service would happily hand them to every user.
+func validateWebDAV(c WebDAVConfig) error {
+	base, err := url.Parse(strings.TrimSpace(c.BaseURL))
+	if err != nil || base.Scheme != "https" || base.Host == "" {
+		return fmt.Errorf("config: webdav.base-url must be an absolute HTTPS URL in prod")
+	}
+	for _, cred := range []struct {
+		name string
+		cfg  WebDAVCredentialConfig
+	}{
+		{"webdav.readonly", c.Readonly},
+		{"webdav.admin", c.Admin},
+	} {
+		if user := strings.TrimSpace(cred.cfg.Username); user == "" || placeholderValue(user) {
+			return fmt.Errorf("config: %s.username must be set to a real account in prod", cred.name)
+		}
+		if len(cred.cfg.Password) < 16 || placeholderValue(cred.cfg.Password) {
+			return fmt.Errorf("config: %s.password must be a strong non-default value (>= 16 chars) in prod", cred.name)
+		}
+	}
+	return nil
+}
+
+// placeholderValue matches the defaults shipped in config.go / .env.example so
+// prod cannot boot on them.
+func placeholderValue(v string) bool {
+	lower := strings.ToLower(v)
+	for _, marker := range []string{"change-me", "password", "readonly_user", "admin_user", "example.com"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }

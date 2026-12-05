@@ -3,10 +3,10 @@ package dto
 // CreateVersionRequest is the body for POST /api/v1/admin/versions.
 type CreateVersionRequest struct {
 	VersionCode int64  `json:"versionCode" binding:"required"`
-	VersionName string `json:"versionName" binding:"required"`
+	VersionName string `json:"versionName" binding:"required,max=50"`
 	ForceUpdate bool   `json:"forceUpdate"`
-	Changelog   string `json:"changelog"`
-	TargetURL   string `json:"targetUrl" binding:"required"`
+	Changelog   string `json:"changelog" binding:"max=8192"`
+	TargetURL   string `json:"targetUrl" binding:"required,max=2048"`
 }
 
 // Page is the paginated wrapper for admin list responses.
@@ -17,12 +17,12 @@ type Page[T any] struct {
 
 // DayStat aggregates one UTC day of issuance.
 type DayStat struct {
-	Date             string `json:"date"`
-	CredentialTotal  int    `json:"credentialTotal"`
-	CredentialECDH   int    `json:"credentialEcdh"`
-	ResolveTotal     int    `json:"resolveTotal"`
-	ResolveECDH      int    `json:"resolveEcdh"`
-	ResolveFailed    int    `json:"resolveFailed"`
+	Date               string  `json:"date"`
+	CredentialTotal    int     `json:"credentialTotal"`
+	CredentialECDH     int     `json:"credentialEcdh"`
+	ResolveTotal       int     `json:"resolveTotal"`
+	ResolveECDH        int     `json:"resolveEcdh"`
+	ResolveFailed      int     `json:"resolveFailed"`
 	CredentialECDHRate float64 `json:"credentialEcdhRate"`
 	ResolveECDHRate    float64 `json:"resolveEcdhRate"`
 }

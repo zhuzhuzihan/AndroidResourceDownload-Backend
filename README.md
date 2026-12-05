@@ -9,8 +9,9 @@ GitHub OAuth App 的 callback 必须指向后端 HTTPS 地址，例如 `https://
 - 语言：Go（以 `go.mod` 声明的版本为准）
 - Web 框架：Gin
 - 数据库：PostgreSQL（生产）/ SQLite（本地开发与单元测试）
-- 缓存/限流：内存令牌桶（默认）/ Redis（生产可选）
-- API 契约：见 `docs/FRONTEND_APPEND_V1_1.md`
+- 缓存/限流：内存令牌桶（单进程；多副本部署时每个副本各自计数）
+- API 契约：`docs/FRONTEND_APPEND_V1_1.md`（客户端）、`docs/ADMIN_API_V1.md`（管理后台）、
+  `docs/APP_UPDATE_ECDH_V1.md`（更新地址加密下发）
 
 ## 快速开始（本地 SQLite）
 
@@ -27,24 +28,30 @@ make run-sqlite
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `APP_ENV` | `dev` | dev / prod |
+| `APP_ENV` | `dev` | dev / prod（prod 触发配置强校验，大小写不敏感） |
 | `SERVER_PORT` | `8080` | HTTP 端口 |
+| `SERVER_TRUSTED_PROXIES` | `127.0.0.1/32,::1/128` | 可信反向代理 CIDR；Gin 默认信任所有代理，会让调用方伪造限流/审计 IP，**生产必须设置** |
 | `DATABASE_DRIVER` | `sqlite` | `sqlite` 或 `postgres` |
 | `DATABASE_URL` | `data/dev.db` | SQLite 路径 或 PG DSN |
-| `JWT_SECRET` | _required_ | access/refresh token 签名密钥 |
+| `JWT_SECRET` | _required_ | access/refresh token 签名密钥（≥32 字节） |
 | `CREDENTIAL_SECRET` | _required_ | WebDAV 凭据加密密钥 |
 | `UPDATE_URL_SECRET` | _required_ | 更新 URL 加密/签名密钥 |
-| `EMAIL_MODE` | `console` | `console` / `smtp` |
+| `EMAIL_MODE` | `console` | `console`（仅 dev/test，验证码写日志）/ `smtp`（prod 强制） |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM` / `SMTP_TLS` | 465 / 空 | `SMTP_TLS` 为 `implicit`（465）/`starttls`（587）/ `none`，留空按端口推断 |
 | `GITHUB_CLIENT_ID` | _empty_ | GitHub OAuth |
 | `GITHUB_CLIENT_SECRET` | _empty_ | GitHub OAuth |
 | `GITHUB_REDIRECT_URI` | _required_ | 后端 HTTPS callback，例如 `/api/v1/auth/github/callback` |
 | `GITHUB_APP_REDIRECT_URI` | `com.resdownload.android://oauth/callback` | callback 完成后返回 App 的固定 URI，必须与 Android 端完全一致 |
+| `GITHUB_MOCK` | `false` | 仅本地/测试；prod 启动会直接报错 |
 | `QQ_APP_ID` | _empty_ | QQ 互联 AppID；`POST /api/v1/auth/qq/login` 用它向 `graph.qq.com` 复核客户端上报的 access token 与 OpenID |
-| `QQ_ME_URL` / `QQ_USER_INFO_URL` | graph.qq.com 对应端点 | 仅测试时覆盖 |
-| `ADMIN_EMAIL_DOMAINS` | _empty_ | 可选的管理员邮箱域名列表；默认通过 GitHub 白名单授予管理员权限 |
-| `WEBDAV_BASE_URL` | `https://dav.example.com` | WebDAV 服务地址 |
-| `WEBDAV_READONLY_USERNAME` / `WEBDAV_READONLY_PASSWORD` | _empty_ | 普通用户凭据 |
-| `WEBDAV_ADMIN_USERNAME` / `WEBDAV_ADMIN_PASSWORD` | _empty_ | 管理员凭据 |
+| `QQ_ME_URL` / `QQ_USER_INFO_URL` | graph.qq.com 对应端点 | 仅测试时覆盖；prod 必须是 `https://graph.qq.com` |
+| `ADMIN_EMAIL_DOMAINS` | _empty_ | 管理员邮箱域名列表 |
+| `USER_EMAIL_DOMAINS` | `qq.com` | 普通用户邮箱域名列表（邮箱验证码登录的允许名单） |
+| `WEBDAV_BASE_URL` | `https://dav.example.com` | WebDAV 服务地址（prod 必须 HTTPS） |
+| `WEBDAV_READONLY_USERNAME` / `WEBDAV_READONLY_PASSWORD` | _empty_ | 普通用户凭据（prod 拒绝示例值） |
+| `WEBDAV_ADMIN_USERNAME` / `WEBDAV_ADMIN_PASSWORD` | _empty_ | 管理员凭据（prod 拒绝示例值） |
+| `WEBDAV_ALLOW_PLAINTEXT` | `true` | 是否保留老 App 的明文凭据分支；全部客户端接入 ECDH 后设为 `false` |
+| `RATELIMIT_ENABLED` | `true` | 关闭后不挂载路由级限流（服务内每邮箱限流同时失效） |
 
 注意：服务端不会自动加载 `.env` 文件。复制 `.env.example` 为 `.env` 后，需 `set -a; source .env; set +a`（或自行 export）再启动；也可用 `CONFIG_FILE` 指向 YAML 配置文件。
 
@@ -68,6 +75,10 @@ docker compose up -d
 ```
 
 包含 PostgreSQL、Redis、后端、Nginx。HTTPS 终止由 Nginx 处理。
+
+> `SERVER_TRUSTED_PROXIES` 必须包含 nginx 容器网段（compose 默认用 `172.16.0.0/12`），
+> 否则后端会把所有请求视为同一来源 IP，`login_per_ip` 等限流会退化成全局限流。
+> `deployments/nginx/certs/` 需要自行提供 `fullchain.pem` / `privkey.pem`（该目录已被 `.gitignore` 忽略）。
 
 ## 目录结构
 

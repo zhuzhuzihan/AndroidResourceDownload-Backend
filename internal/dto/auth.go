@@ -4,34 +4,34 @@ package dto
 
 // GitHubCompleteRequest exchanges a one-time server grant for a session.
 type GitHubCompleteRequest struct {
-	Code         string `json:"code" binding:"required"`
+	Code         string `json:"code" binding:"required,max=256"`
 	CodeVerifier string `json:"codeVerifier" binding:"required,min=43,max=128"`
-	DeviceID     string `json:"deviceId"`
+	DeviceID     string `json:"deviceId" binding:"max=255"`
 }
 
 // EmailCodeRequest is the body for POST /api/v1/auth/email/code.
 type EmailCodeRequest struct {
-	Email string `json:"email" binding:"required,email"`
+	Email string `json:"email" binding:"required,email,max=254"`
 }
 
 // EmailLoginRequest is the body for POST /api/v1/auth/email/login.
 type EmailLoginRequest struct {
-	Email    string `json:"email" binding:"required,email"`
+	Email    string `json:"email" binding:"required,email,max=254"`
 	Code     string `json:"code" binding:"required,len=6"`
-	DeviceID string `json:"deviceId"`
+	DeviceID string `json:"deviceId" binding:"max=255"`
 }
 
 // QqLoginRequest is the body for POST /api/v1/auth/qq/login. The backend
 // re-validates accessToken/openId with Tencent before issuing a session.
 type QqLoginRequest struct {
-	AccessToken string `json:"accessToken" binding:"required"`
-	OpenID      string `json:"openId" binding:"required"`
-	DeviceID    string `json:"deviceId"`
+	AccessToken string `json:"accessToken" binding:"required,max=512"`
+	OpenID      string `json:"openId" binding:"required,max=128"`
+	DeviceID    string `json:"deviceId" binding:"max=255"`
 }
 
 // RefreshTokenRequest is the body for POST /api/v1/auth/refresh.
 type RefreshTokenRequest struct {
-	RefreshToken string `json:"refreshToken" binding:"required"`
+	RefreshToken string `json:"refreshToken" binding:"required,max=2048"`
 }
 
 // UserDTO is the public projection of a user.

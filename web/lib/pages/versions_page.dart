@@ -73,9 +73,14 @@ class _VersionsPageState extends State<VersionsPage> {
       ),
     );
     if (ok != true || !mounted) return;
+    final versionCode = int.tryParse(code.text.trim());
+    if (versionCode == null) {
+      M3ESnackbar.show(context, message: 'Version code 必须是整数');
+      return;
+    }
     try {
       await api.post('/api/v1/admin/versions', {
-        'versionCode': int.parse(code.text.trim()),
+        'versionCode': versionCode,
         'versionName': name.text.trim(),
         'forceUpdate': force,
         'targetUrl': url.text.trim(),

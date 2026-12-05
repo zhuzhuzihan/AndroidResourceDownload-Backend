@@ -5,7 +5,7 @@
 - Standalone Go backend (`resdownload.com/backend`); no Android/Gradle code here.
 - Entry: `cmd/server/main.go`; routes in `internal/app/router.go`.
 - Client contract: `docs/FRONTEND_APPEND_V1_1.md` — verify against `router.go` before assuming end-to-end behavior.
-- Admin WebUI lives in `web/` (Flutter Web + `material_3_expressive`, exact pins in `web/.fvmrc` and `web/pubspec.yaml`); it only calls `/api/v1/admin/*` (`docs/ADMIN_API_V1.md`). Never bypass CI for web releases.
+- Admin WebUI lives in `web/` (Flutter Web + `material_3_expressive`, exact pins in `web/.fvmrc` and `web/pubspec.yaml`); it calls `/api/v1/admin/*` (`docs/ADMIN_API_V1.md`) plus the three email-OTP auth endpoints (`/auth/email/code`, `/auth/email/login`, `/auth/logout`). Never bypass CI for web releases.
 
 ## Commands (repo root)
 
@@ -22,7 +22,8 @@
 - `internal/config/config.go` is the source of truth: defaults + env, YAML only when `CONFIG_FILE` names it. Never auto-loads `.env`; `set -a; source .env; set +a` before `make run-sqlite`.
 - SQLite `DATABASE_URL` is resolved via `filepath.Abs`, i.e. relative to CWD — always launch from repo root.
 - Startup runs GORM `AutoMigrate` (`internal/repository/db.go`); `migrations/*.sql` is reference only.
-- Prod validation: GitHub client ID/secret + `QQ_APP_ID` required, `GITHUB_REDIRECT_URI` must be HTTPS, `GITHUB_APP_REDIRECT_URI` must equal `com.resdownload.android://oauth/callback` exactly.
+- Prod validation: GitHub client ID/secret + `QQ_APP_ID` required, `GITHUB_REDIRECT_URI` must be HTTPS, `GITHUB_APP_REDIRECT_URI` must equal `com.resdownload.android://oauth/callback` exactly, `GITHUB_MOCK` must be false, `EMAIL_MODE` must be `smtp`, WebDAV accounts must be non-placeholder over HTTPS, and `QQ_ME_URL`/`QQ_USER_INFO_URL` must point at `graph.qq.com`.
+- `SERVER_TRUSTED_PROXIES` must list the reverse proxy CIDR: Gin trusts every proxy by default, which lets callers forge the IP used for rate limits and audit rows.
 - Admins: `ADMIN_EMAIL_DOMAINS` or GitHub whitelist via `make seed-admin ID=<github_id> LOGIN=<login>` (`scripts/main.go` → `admin_github_users`).
 
 ## Crypto Rules

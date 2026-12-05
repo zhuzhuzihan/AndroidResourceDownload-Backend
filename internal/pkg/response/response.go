@@ -27,12 +27,21 @@ const (
 	CodeEmailCodeExpired      = 10006
 	CodeGithubAuthFailed      = 10007
 	CodeQqAuthFailed          = 10008
+	CodeEmailSendFailed       = 10009
 	CodeCredentialNotFound    = 20001
 	CodeCredentialExpired     = 20002
 	CodeCredentialInvalid     = 20003
 	CodeUpdateURLExpired      = 30001
 	CodeUpdateURLInvalid      = 30002
+	CodeVersionExists         = 30003
+	CodeVersionNotNewer       = 30004
+	CodeNotLatestVersion      = 30005
+	CodeVersionNotFound       = 30006
+	CodeInvalidVersion        = 30007
 	CodeRateLimited           = 40001
+	CodeInvalidRequest        = 40000
+	CodeInvalidParam          = 40002
+	CodeNotFound              = 40400
 	CodeInternal              = 50000
 )
 
@@ -76,12 +85,21 @@ var (
 	ErrEmailCodeExpired      = New(http.StatusUnauthorized, CodeEmailCodeExpired, "email_code_expired")
 	ErrGithubAuthFailed      = New(http.StatusUnauthorized, CodeGithubAuthFailed, "github_auth_failed")
 	ErrQqAuthFailed          = New(http.StatusUnauthorized, CodeQqAuthFailed, "qq_auth_failed")
+	ErrEmailSendFailed       = New(http.StatusBadGateway, CodeEmailSendFailed, "email_send_failed")
 	ErrCredentialNotFound    = New(http.StatusNotFound, CodeCredentialNotFound, "credential_not_found")
 	ErrCredentialExpired     = New(http.StatusGone, CodeCredentialExpired, "credential_expired")
 	ErrCredentialInvalid     = New(http.StatusBadRequest, CodeCredentialInvalid, "credential_invalid")
 	ErrUpdateURLExpired      = New(http.StatusGone, CodeUpdateURLExpired, "update_url_expired")
 	ErrUpdateURLInvalid      = New(http.StatusBadRequest, CodeUpdateURLInvalid, "update_url_invalid")
+	ErrVersionExists         = New(http.StatusConflict, CodeVersionExists, "version_exists")
+	ErrVersionNotNewer       = New(http.StatusBadRequest, CodeVersionNotNewer, "version_not_newer")
+	ErrNotLatestVersion      = New(http.StatusConflict, CodeNotLatestVersion, "not_latest_version")
+	ErrVersionNotFound       = New(http.StatusNotFound, CodeVersionNotFound, "version_not_found")
+	ErrInvalidVersion        = New(http.StatusBadRequest, CodeInvalidVersion, "invalid_version")
 	ErrRateLimited           = New(http.StatusTooManyRequests, CodeRateLimited, "rate_limited")
+	ErrInvalidRequest        = New(http.StatusBadRequest, CodeInvalidRequest, "invalid_request")
+	ErrInvalidParam          = New(http.StatusBadRequest, CodeInvalidParam, "invalid_param")
+	ErrNotFound              = New(http.StatusNotFound, CodeNotFound, "not_found")
 	ErrInternal              = New(http.StatusInternalServerError, CodeInternal, "internal_error")
 )
 

@@ -41,6 +41,9 @@ func (s *GithubOAuthService) Start(challenge, appState string, now time.Time) (s
 	if s.cfg == nil || s.repo == nil || (!s.cfg.Mock && s.cfg.ClientID == "") || s.cfg.RedirectURI == "" || s.cfg.AppRedirectURI == "" {
 		return "", response.ErrGithubAuthFailed
 	}
+	if s.cfg.Mock && config.IsProd(s.cfg.AppEnv) {
+		return "", response.ErrGithubAuthFailed
+	}
 	if !validPKCEChallenge(challenge) || !validOpaque(appState) {
 		return "", response.ErrGithubAuthFailed
 	}

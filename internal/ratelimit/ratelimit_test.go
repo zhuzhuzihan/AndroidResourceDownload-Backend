@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
 )
 
@@ -39,9 +40,47 @@ func TestDefaultRulesStable(t *testing.T) {
 	for _, r := range rules {
 		names[r.Name] = true
 	}
-	assert.True(t, names["email_code_per_email"])
-	assert.True(t, names["email_code_per_ip"])
-	assert.True(t, names["login_per_ip"])
-	assert.True(t, names["webdav_per_user"])
-	assert.True(t, names["update_per_user"])
+	for _, name := range []string{
+		"email_code_per_email",
+		"email_code_per_ip",
+		"email_login_per_email",
+		"login_per_ip",
+		"webdav_per_user",
+		"update_per_user",
+		"admin_per_user",
+	} {
+		assert.True(t, names[name], "rule %q must stay registered", name)
+	}
+}
+
+func TestUnknownRuleDenies(t *testing.T) {
+	l := NewInMemory(Rule{Name: "x", PerKey: rate.Every(time.Second), Burst: 1})
+	assert.True(t, l.HasRule("x"))
+	assert.False(t, l.HasRule("missing"))
+	// A renamed or removed rule must never silently turn a limit off.
+	assert.False(t, l.AllowOne("missing", "key"))
+}
+
+func TestRetryAfter(t *testing.T) {
+	l := NewInMemory(Rule{Name: "x", PerKey: rate.Every(3 * time.Second), Burst: 1})
+	assert.Equal(t, 3*time.Second, l.RetryAfter("x"))
+	assert.Equal(t, time.Duration(0), l.RetryAfter("missing"))
+}
+
+func TestIdleKeysAreEvicted(t *testing.T) {
+	l := NewInMemory(Rule{Name: "x", PerKey: rate.Every(time.Hour), Burst: 1, TTL: time.Millisecond})
+	require.True(t, l.AllowOne("x", "key1"))
+	time.Sleep(5 * time.Millisecond)
+
+	// Force the next call to run a sweep.
+	l.mu.Lock()
+	l.lastSweep = time.Time{}
+	l.mu.Unlock()
+
+	require.True(t, l.AllowOne("x", "key2"))
+
+	l.mu.Lock()
+	_, present := l.keys["x"]["key1"]
+	l.mu.Unlock()
+	assert.False(t, present, "idle key was not evicted")
 }

@@ -6,6 +6,10 @@ server:
   port: 8080
   read-timeout-seconds: 15
   write-timeout-seconds: 30
+  # CIDRs of reverse proxies whose X-Forwarded-For / X-Real-IP may be trusted.
+  trusted-proxies:
+    - 127.0.0.1/32
+    - ::1/128
 
 database:
   driver: sqlite
@@ -29,16 +33,24 @@ github:
   completion-code-ttl-seconds: 90
   mock: false
 
+qq:
+  app-id: ""
+  me-url: https://graph.qq.com/oauth2.0/me
+  user-info-url: https://graph.qq.com/user/get_user_info
+
 email:
   mode: console
   otp-ttl-seconds: 300
   otp-max-attempts: 5
+  send-timeout-seconds: 15
+  max-concurrent-sends: 8
   smtp:
     host: ""
     port: 465
     username: ""
     password: ""
     from: no-reply@example.com
+    tls: ""
 
 webdav:
   base-url: https://dav.example.com
@@ -52,6 +64,7 @@ webdav:
     root-path: /
   user-credential-ttl-seconds: 3600
   admin-credential-ttl-seconds: 900
+  allow-plaintext: true
 
 credential:
   secret: change-me-to-another-32-byte-random-string
@@ -60,8 +73,6 @@ update:
   secret: change-me-too-32-bytes
   ttl-seconds: 300
 
-allowed-email-domains:
-  - qq.com
 admin-email-domains: []
 user-email-domains:
   - qq.com

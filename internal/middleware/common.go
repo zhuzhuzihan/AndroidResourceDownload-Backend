@@ -3,6 +3,7 @@ package middleware
 
 import (
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,6 +19,18 @@ const (
 	ctxRoleKey    = "auth.role"
 	ctxJTIKey     = "auth.jti"
 )
+
+// BodyLimit caps the request body so unauthenticated endpoints cannot be used
+// to exhaust memory. Over-sized bodies fail JSON binding, which handlers turn
+// into a 400 envelope.
+func BodyLimit(maxBytes int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Body != nil && maxBytes > 0 {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+		}
+		c.Next()
+	}
+}
 
 // TraceID injects a per-request id and stores it on the response header.
 func TraceID() gin.HandlerFunc {

@@ -11,6 +11,12 @@ import (
 // AppVersionRepo persists app_versions.
 type AppVersionRepo struct{ db *gorm.DB }
 
+// WithTx returns a copy of the repo bound to tx, so a mutation and its audit
+// row can share one transaction.
+func (r *AppVersionRepo) WithTx(tx *gorm.DB) *AppVersionRepo {
+	return &AppVersionRepo{db: tx}
+}
+
 func (r *AppVersionRepo) Create(v *model.AppVersion) error { return r.db.Create(v).Error }
 
 // Latest returns the highest-version-code entry.

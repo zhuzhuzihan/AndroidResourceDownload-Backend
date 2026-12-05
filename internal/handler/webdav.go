@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"errors"
+	"io"
 	"log/slog"
 
 	"github.com/gin-gonic/gin"
@@ -15,13 +17,15 @@ import (
 
 // WebDAVHandler exposes the /webdav/* endpoints.
 type WebDAVHandler struct {
-	svc *service.CredentialService
-	log *slog.Logger
+	svc            *service.CredentialService
+	log            *slog.Logger
+	// allowPlaintext gates the legacy plaintext branch (webdav.allow-plaintext).
+	allowPlaintext bool
 }
 
 // NewWebDAVHandler constructs a WebDAVHandler.
-func NewWebDAVHandler(svc *service.CredentialService, log *slog.Logger) *WebDAVHandler {
-	return &WebDAVHandler{svc: svc, log: log}
+func NewWebDAVHandler(svc *service.CredentialService, log *slog.Logger, allowPlaintext bool) *WebDAVHandler {
+	return &WebDAVHandler{svc: svc, log: log, allowPlaintext: allowPlaintext}
 }
 
 // Issue handles POST /api/v1/webdav/credential.
@@ -32,10 +36,14 @@ func (h *WebDAVHandler) Issue(c *gin.Context) {
 		response.Fail(c, response.ErrUnauthorized)
 		return
 	}
-	// Body is optional in MVP. Presence of clientPublicKey selects the ECDH
-	// envelope branch; legacy clients omit it and get the plaintext body.
+	// The body is optional, but a malformed one must not silently fall through
+	// to the plaintext branch: a client that asked for the encrypted envelope
+	// would otherwise receive the shared WebDAV password in cleartext.
 	var req dto.CredentialRequest
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		response.Fail(c, response.ErrCredentialInvalid)
+		return
+	}
 
 	if req.ClientPublicKey != "" {
 		if req.KeyType != "" && req.KeyType != crypto.KeyTypeV1 {
@@ -53,7 +61,12 @@ func (h *WebDAVHandler) Issue(c *gin.Context) {
 		return
 	}
 
-	cred, _, err := h.svc.IssuePlaintext(role)
+	if !h.allowPlaintext {
+		response.Fail(c, response.ErrCredentialInvalid)
+		return
+	}
+
+	cred, err := h.svc.IssuePlaintext(role)
 	if err != nil {
 		logRequestError(h.log, c, "webdav_credential", err)
 		response.Fail(c, response.ErrCredentialNotFound)

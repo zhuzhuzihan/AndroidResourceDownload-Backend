@@ -32,6 +32,15 @@ jobs:
       - name: Download modules
         run: go mod download
 
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt is required for:"
+            echo "$unformatted"
+            exit 1
+          fi
+
       - name: go vet
         run: go vet ./...
 
@@ -40,6 +49,62 @@ jobs:
 
       - name: go test
         run: go test -race -count=1 ./...
+
+  postgres:
+    name: Integration on PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: webdavbox
+          POSTGRES_USER: webdavbox
+          POSTGRES_PASSWORD: ci-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Download modules
+        run: go mod download
+
+      - name: Create scratch databases
+        env:
+          PGPASSWORD: ci-password
+        run: |
+          psql -h 127.0.0.1 -U webdavbox -d webdavbox -v ON_ERROR_STOP=1 \
+            -c 'CREATE DATABASE webdavbox_migrations;' \
+            -c 'CREATE DATABASE webdavbox_test;'
+
+      - name: Apply reference migrations
+        env:
+          PGPASSWORD: ci-password
+        run: |
+          for f in migrations/*.up.sql; do
+            echo "applying $f"
+            psql -h 127.0.0.1 -U webdavbox -d webdavbox_migrations -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+      - name: go test on PostgreSQL
+        env:
+          TEST_DATABASE_DRIVER: postgres
+          TEST_DATABASE_URL: postgres://webdavbox:ci-password@127.0.0.1:5432/webdavbox_test?sslmode=disable
+        run: go test -count=1 ./internal/integration/...
 
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}

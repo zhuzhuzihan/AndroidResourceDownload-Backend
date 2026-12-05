@@ -107,6 +107,13 @@ func (s *TokenService) RevokeRefresh(token string) error {
 	return s.refreshTokens.Revoke(hash, time.Now())
 }
 
+// RevokeOnce atomically revokes a refresh token that is still valid and
+// reports whether this caller won the race. Rotation uses it so a stolen
+// token cannot be exchanged twice.
+func (s *TokenService) RevokeOnce(token string, now time.Time) (bool, error) {
+	return s.refreshTokens.RevokeOnce(HashRefreshToken(token), now)
+}
+
 // VerifyAccess parses and validates an access token. Returns the claims.
 func (s *TokenService) VerifyAccess(token string) (*jwt.Claims, error) {
 	claims, err := s.issuer.Verify(token)

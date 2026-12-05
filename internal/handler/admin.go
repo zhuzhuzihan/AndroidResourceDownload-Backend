@@ -3,7 +3,6 @@ package handler
 import (
 	"errors"
 	"log/slog"
-	"net/http"
 	"strconv"
 	"time"
 
@@ -45,18 +44,18 @@ func (h *AdminHandler) ListVersions(c *gin.Context) {
 func (h *AdminHandler) PublishVersion(c *gin.Context) {
 	var req dto.CreateVersionRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		writeBadRequest(c, 0, "invalid_request")
+		writeBadRequest(c, response.CodeInvalidRequest, "invalid_request")
 		return
 	}
 	v, err := h.svc.PublishVersion(middleware.UserIDFromContext(c), clientIP(c), userAgent(c), req)
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrVersionExists):
-			response.Fail(c, response.New(http.StatusConflict, 0, "version_exists"))
+			response.Fail(c, response.ErrVersionExists)
 		case errors.Is(err, service.ErrVersionNotNewer):
-			writeBadRequest(c, 0, "version_not_newer")
+			response.Fail(c, response.ErrVersionNotNewer)
 		case errors.Is(err, service.ErrVersionBadRequest):
-			writeBadRequest(c, 0, "invalid_version")
+			response.Fail(c, response.ErrInvalidVersion)
 		default:
 			logRequestError(h.log, c, "admin_version_publish", err)
 			response.Fail(c, response.ErrInternal)
@@ -70,16 +69,16 @@ func (h *AdminHandler) PublishVersion(c *gin.Context) {
 func (h *AdminHandler) DeleteVersion(c *gin.Context) {
 	code, err := strconv.ParseInt(c.Param("code"), 10, 64)
 	if err != nil || code <= 0 {
-		writeBadRequest(c, 0, "invalid_version_code")
+		writeBadRequest(c, response.CodeInvalidParam, "invalid_version_code")
 		return
 	}
 	err = h.svc.DeleteVersion(middleware.UserIDFromContext(c), clientIP(c), userAgent(c), code)
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrVersionNotFound):
-			response.Fail(c, response.New(http.StatusNotFound, 0, "version_not_found"))
+			response.Fail(c, response.ErrVersionNotFound)
 		case errors.Is(err, service.ErrNotLatestVersion):
-			response.Fail(c, response.New(http.StatusConflict, 0, "not_latest_version"))
+			response.Fail(c, response.ErrNotLatestVersion)
 		default:
 			logRequestError(h.log, c, "admin_version_delete", err)
 			response.Fail(c, response.ErrInternal)
@@ -94,7 +93,11 @@ func (h *AdminHandler) IssuanceStats(c *gin.Context) {
 	days := intParam(c, "days", 7)
 	stats, err := h.svc.IssuanceStats(days)
 	if err != nil {
-		writeBadRequest(c, 0, "invalid_days")
+		if errors.Is(err, repository.ErrAggregationTooLarge) {
+			writeBadRequest(c, response.CodeInvalidParam, "window_too_large")
+			return
+		}
+		writeBadRequest(c, response.CodeInvalidParam, "invalid_days")
 		return
 	}
 	response.OK(c, stats)
@@ -106,7 +109,11 @@ func (h *AdminHandler) SessionAlerts(c *gin.Context) {
 	minIPs := intParam(c, "minIps", 3)
 	alerts, err := h.svc.SessionAlerts(time.Duration(windowH)*time.Hour, minIPs)
 	if err != nil {
-		writeBadRequest(c, 0, "invalid_window")
+		if errors.Is(err, repository.ErrAggregationTooLarge) {
+			writeBadRequest(c, response.CodeInvalidParam, "window_too_large")
+			return
+		}
+		writeBadRequest(c, response.CodeInvalidParam, "invalid_window")
 		return
 	}
 	response.OK(c, alerts)

@@ -138,7 +138,8 @@ func TestAdminSessionAlerts(t *testing.T) {
 	_, body := env.doJSON(t, http.MethodGet, "/api/v1/auth/me", nil, userAccess)
 	uid := body["data"].(map[string]any)["id"].(string)
 
-	// Same user seen from 3 IPs via audit login rows.
+	// Same user seen from 3 more IPs via audit login rows; the real login
+	// above contributes a fourth (handlers now attach the client IP).
 	for _, ip := range []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"} {
 		ip := ip
 		require.NoError(t, env.repos.AuditLogs.Create(&model.AuditLog{
@@ -155,10 +156,10 @@ func TestAdminSessionAlerts(t *testing.T) {
 	alerts := body["data"].(map[string]any)["alerts"].([]any)
 	require.Len(t, alerts, 1)
 	assert.Equal(t, uid, alerts[0].(map[string]any)["userId"])
-	assert.EqualValues(t, 3, alerts[0].(map[string]any)["ipCount"])
+	assert.EqualValues(t, 4, alerts[0].(map[string]any)["ipCount"])
 
 	// Higher threshold → no alert.
-	code, body = env.doJSON(t, http.MethodGet, "/api/v1/admin/alerts/sessions?windowH=24&minIps=4", nil, admin)
+	code, body = env.doJSON(t, http.MethodGet, "/api/v1/admin/alerts/sessions?windowH=24&minIps=5", nil, admin)
 	require.Equal(t, http.StatusOK, code)
 	assert.Empty(t, body["data"].(map[string]any)["alerts"])
 }

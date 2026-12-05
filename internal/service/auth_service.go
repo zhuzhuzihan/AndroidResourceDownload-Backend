@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"resdownload.com/backend/internal/dto"
 	"resdownload.com/backend/internal/model"
 	"resdownload.com/backend/internal/pkg/response"
+	"resdownload.com/backend/internal/ratelimit"
 	"resdownload.com/backend/internal/repository"
 )
 
@@ -26,13 +28,15 @@ type AuthService struct {
 	github     githubOAuthClient
 	log        *slog.Logger
 	audit      *repository.AuditLogRepo
+	limiter    ratelimit.Limiter
 }
 
 type githubOAuthClient interface {
 	ExchangeAndFetch(ctx context.Context, code, redirectURI, codeVerifier string) (*GitHubUser, error)
 }
 
-// NewAuthService constructs an AuthService.
+// NewAuthService constructs an AuthService. The optional limiter enables the
+// per-email OTP rules; it is variadic so existing call sites keep compiling.
 func NewAuthService(
 	users *repository.UserRepo,
 	identities *repository.IdentityRepo,
@@ -43,8 +47,9 @@ func NewAuthService(
 	github githubOAuthClient,
 	audit *repository.AuditLogRepo,
 	log *slog.Logger,
+	limiter ...ratelimit.Limiter,
 ) *AuthService {
-	return &AuthService{
+	s := &AuthService{
 		users:      users,
 		identities: identities,
 		adminGH:    adminGH,
@@ -55,12 +60,19 @@ func NewAuthService(
 		audit:      audit,
 		log:        log,
 	}
+	if len(limiter) > 0 {
+		s.limiter = limiter[0]
+	}
+	return s
 }
 
 // SendEmailCode validates the email and triggers code generation.
 func (s *AuthService) SendEmailCode(ctx context.Context, email string) (time.Duration, error) {
 	if !s.roles.Allowed(email) {
 		return 0, response.ErrEmailDomainNotAllowed
+	}
+	if !s.allowEmailCode(ctx, normalizeEmail(email)) {
+		return 0, response.ErrRateLimited
 	}
 	_, ttl, err := s.emails.Generate(ctx, email)
 	if err != nil {
@@ -70,10 +82,40 @@ func (s *AuthService) SendEmailCode(ctx context.Context, email string) (time.Dur
 	return ttl, nil
 }
 
+// allowEmailCode applies the per-address and per-IP OTP issuance limits. They
+// live here (not only on the route) so a future route cannot bypass them.
+func (s *AuthService) allowEmailCode(ctx context.Context, email string) bool {
+	if s.limiter == nil {
+		return true
+	}
+	if !s.limiter.AllowOne("email_code_per_email", email) {
+		return false
+	}
+	if ip := requestIP(ctx); ip != "" && !s.limiter.AllowOne("email_code_per_ip", ip) {
+		return false
+	}
+	return true
+}
+
+// requestIP returns the client IP attached by the handler layer, or "".
+func requestIP(ctx context.Context) string {
+	if v, ok := ctx.Value(remoteIPKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+func normalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
 // EmailLogin verifies the OTP and returns a fresh login result.
 func (s *AuthService) EmailLogin(ctx context.Context, email, code, deviceID string) (*dto.LoginResult, error) {
 	if !s.roles.Allowed(email) {
 		return nil, response.ErrEmailDomainNotAllowed
+	}
+	if s.limiter != nil && !s.limiter.AllowOne("email_login_per_email", normalizeEmail(email)) {
+		return nil, response.ErrRateLimited
 	}
 	if _, err := s.emails.Verify(email, code); err != nil {
 		s.auditEvent(ctx, "", "login_failed", map[string]string{"method": "email", "email": maskEmail(email)})
@@ -106,6 +148,10 @@ func (s *AuthService) EmailLogin(ctx context.Context, email, code, deviceID stri
 		if err := s.users.Update(user); err != nil {
 			return nil, err
 		}
+	}
+
+	if user.Status != model.UserStatusActive {
+		return nil, response.ErrForbidden
 	}
 
 	if err := s.ensureIdentity(user.ID, "email", strings.ToLower(strings.TrimSpace(email)), &email, nil); err != nil {
@@ -243,6 +289,9 @@ func (s *AuthService) Me(userID string) (*dto.UserDTO, error) {
 	if u == nil {
 		return nil, response.ErrUnauthorized
 	}
+	if u.Status != model.UserStatusActive {
+		return nil, response.ErrForbidden
+	}
 	loginType := "QQ"
 	if u.GithubID != nil {
 		loginType = "GITHUB"
@@ -259,8 +308,10 @@ func (s *AuthService) Me(userID string) (*dto.UserDTO, error) {
 	}, nil
 }
 
-// Refresh validates a refresh token and issues a fresh pair.
-func (s *AuthService) Refresh(refreshToken string) (*dto.RefreshResult, error) {
+// Refresh validates a refresh token and issues a fresh pair. Rotation is
+// atomic: the token is revoked before the new pair is minted, so a token that
+// is replayed (or raced) cannot produce a second session.
+func (s *AuthService) Refresh(ctx context.Context, refreshToken string) (*dto.RefreshResult, error) {
 	record, err := s.tokens.VerifyRefresh(refreshToken)
 	if err != nil {
 		return nil, response.ErrTokenExpired
@@ -272,8 +323,16 @@ func (s *AuthService) Refresh(refreshToken string) (*dto.RefreshResult, error) {
 	if user == nil {
 		return nil, response.ErrUnauthorized
 	}
-	if err := s.tokens.RevokeRefresh(refreshToken); err != nil {
+	if user.Status != model.UserStatusActive {
+		return nil, response.ErrForbidden
+	}
+	revoked, err := s.tokens.RevokeOnce(refreshToken, time.Now())
+	if err != nil {
 		return nil, err
+	}
+	if !revoked {
+		s.auditEvent(ctx, user.ID, "refresh_replay", map[string]string{"method": "refresh"})
+		return nil, response.ErrTokenExpired
 	}
 	tokens, err := s.tokens.Issue(user.ID, string(user.Role), derefString(record.DeviceID))
 	if err != nil {
@@ -358,6 +417,9 @@ func (s *AuthService) auditEvent(ctx context.Context, userID, action string, ext
 		Action:    action,
 		CreatedAt: time.Now(),
 	}
+	if detail := encodeAuditDetail(extras); detail != "" {
+		rec.Detail = &detail
+	}
 	if v := ctx.Value(remoteIPKey{}); v != nil {
 		if s, ok := v.(string); ok {
 			rec.IP = nullableString(s)
@@ -371,6 +433,48 @@ func (s *AuthService) auditEvent(ctx context.Context, userID, action string, ext
 	if err := s.audit.Create(rec); err != nil {
 		s.log.Warn("auth_service: audit log failed", slog.String("action", action), slog.String("err", err.Error()))
 	}
+}
+
+// auditDetailMax caps what a single audit row may carry, so an upstream error
+// string can never bloat the table or smuggle a secret into it.
+const auditDetailMax = 256
+
+// encodeAuditDetail renders the per-event extras as a deterministic, bounded
+// "key=value" string with control characters stripped.
+func encodeAuditDetail(extras map[string]string) string {
+	if len(extras) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(extras))
+	for k := range extras {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(sanitizeAuditToken(k))
+		b.WriteByte('=')
+		b.WriteString(sanitizeAuditToken(extras[k]))
+	}
+	out := b.String()
+	if len(out) > auditDetailMax {
+		out = out[:auditDetailMax]
+	}
+	return out
+}
+
+// sanitizeAuditToken keeps printable ASCII without spaces or separators.
+func sanitizeAuditToken(v string) string {
+	var b strings.Builder
+	for _, r := range v {
+		if r >= 0x21 && r <= 0x7e && r != '=' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // remoteIPKey / userAgentKey live in this package so handlers can attach

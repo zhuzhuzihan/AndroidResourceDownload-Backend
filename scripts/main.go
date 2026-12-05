@@ -84,10 +84,10 @@ func main() {
 		slog.Info("updated admin entry", slog.Int64("github_id", ghID))
 	} else {
 		row := &model.AdminGithubUser{
-			GithubID:   ghID,
+			GithubID:    ghID,
 			GithubLogin: loginPtr,
-			Note:       notePtr,
-			CreatedAt:  time.Now(),
+			Note:        notePtr,
+			CreatedAt:   time.Now(),
 		}
 		_ = uuid.NewString // avoid unused import warning if we drop the column later
 		if err := repos.AdminGithub.Create(row); err != nil {

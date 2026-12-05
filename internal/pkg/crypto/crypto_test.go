@@ -1,5 +1,3 @@
-// Package crypto provides symmetric primitives. This file contains unit
-// tests for the encryption + signature flow.
 package crypto
 
 import (
@@ -15,28 +13,28 @@ func TestSuiteEncryptDecryptRoundTrip(t *testing.T) {
 	plaintext := []byte(`{"hello":"world","n":42}`)
 	exp := time.Now().Add(time.Hour).Unix()
 
-	enc, err := s.Encrypt(plaintext, exp)
+	enc, err := s.Encrypt(plaintext, exp, PurposeUpdateURL)
 	require.NoError(t, err)
 	require.NotEmpty(t, enc.Ciphertext)
 	require.NotEmpty(t, enc.Nonce)
 	require.NotEmpty(t, enc.Signature)
 
-	dec, err := s.Decrypt(enc, time.Now().Unix())
+	dec, err := s.Decrypt(enc, time.Now().Unix(), PurposeUpdateURL)
 	require.NoError(t, err)
 	assert.Equal(t, plaintext, dec)
 }
 
 func TestSuiteRejectsExpired(t *testing.T) {
 	s := NewSuite("cred-secret", "update-secret")
-	enc, err := s.Encrypt([]byte("x"), time.Now().Add(-time.Minute).Unix())
+	enc, err := s.Encrypt([]byte("x"), time.Now().Add(-time.Minute).Unix(), PurposeUpdateURL)
 	require.NoError(t, err)
-	_, err = s.Decrypt(enc, time.Now().Unix())
-	assert.ErrorIs(t, err, ErrDecryptionFailed)
+	_, err = s.Decrypt(enc, time.Now().Unix(), PurposeUpdateURL)
+	assert.ErrorIs(t, err, ErrExpired)
 }
 
 func TestSuiteRejectsTamperedCiphertext(t *testing.T) {
 	s := NewSuite("cred-secret", "update-secret")
-	enc, err := s.Encrypt([]byte("payload"), time.Now().Add(time.Hour).Unix())
+	enc, err := s.Encrypt([]byte("payload"), time.Now().Add(time.Hour).Unix(), PurposeUpdateURL)
 	require.NoError(t, err)
 
 	// Flip one character in the ciphertext (still valid base64).
@@ -47,16 +45,43 @@ func TestSuiteRejectsTamperedCiphertext(t *testing.T) {
 	}
 	enc.Ciphertext = string(tampered)
 
-	_, err = s.Decrypt(enc, time.Now().Unix())
-	assert.Error(t, err)
+	_, err = s.Decrypt(enc, time.Now().Unix(), PurposeUpdateURL)
+	assert.ErrorIs(t, err, ErrSignatureMismatch)
+}
+
+func TestSuiteRejectsTamperedNonce(t *testing.T) {
+	s := NewSuite("cred-secret", "update-secret")
+	enc, err := s.Encrypt([]byte("payload"), time.Now().Add(time.Hour).Unix(), PurposeUpdateURL)
+	require.NoError(t, err)
+
+	tampered := []byte(enc.Nonce)
+	tampered[0] = 'A'
+	if tampered[0] == enc.Nonce[0] {
+		tampered[0] = 'B'
+	}
+	enc.Nonce = string(tampered)
+
+	// The nonce is covered by the signature, so tampering is detected before
+	// any decryption is attempted.
+	_, err = s.Decrypt(enc, time.Now().Unix(), PurposeUpdateURL)
+	assert.ErrorIs(t, err, ErrSignatureMismatch)
+}
+
+func TestSuiteRejectsWrongPurpose(t *testing.T) {
+	s := NewSuite("cred-secret", "update-secret")
+	enc, err := s.Encrypt([]byte("payload"), time.Now().Add(time.Hour).Unix(), PurposeCredential)
+	require.NoError(t, err)
+
+	_, err = s.Decrypt(enc, time.Now().Unix(), PurposeUpdateURL)
+	assert.ErrorIs(t, err, ErrSignatureMismatch, "an envelope must not open under another purpose")
 }
 
 func TestSuiteRejectsBadSignature(t *testing.T) {
 	s := NewSuite("cred-secret", "update-secret")
-	enc, err := s.Encrypt([]byte("payload"), time.Now().Add(time.Hour).Unix())
+	enc, err := s.Encrypt([]byte("payload"), time.Now().Add(time.Hour).Unix(), PurposeUpdateURL)
 	require.NoError(t, err)
 	enc.Signature = RandomID() // wrong but well-formed
-	_, err = s.Decrypt(enc, time.Now().Unix())
+	_, err = s.Decrypt(enc, time.Now().Unix(), PurposeUpdateURL)
 	assert.ErrorIs(t, err, ErrSignatureMismatch)
 }
 

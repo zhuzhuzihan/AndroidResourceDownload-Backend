@@ -52,6 +52,9 @@ func (c *GitHubClient) ExchangeAndFetch(ctx context.Context, code, redirectURI, 
 		return nil, fmt.Errorf("%w: %v", ErrGithubAuthFailed, err)
 	}
 	if c.cfg.Mock {
+		if config.IsProd(c.cfg.AppEnv) {
+			return nil, fmt.Errorf("%w: mock mode is disabled in prod", ErrGithubAuthFailed)
+		}
 		name := "Mock User"
 		email := "mock@qq.com"
 		return &GitHubUser{
@@ -83,6 +86,9 @@ func (c *GitHubClient) ExchangeAndFetchServer(ctx context.Context, code string) 
 		return nil, ErrGithubAuthFailed
 	}
 	if c.cfg.Mock {
+		if config.IsProd(c.cfg.AppEnv) {
+			return nil, fmt.Errorf("%w: mock mode is disabled in prod", ErrGithubAuthFailed)
+		}
 		return &GitHubUser{ID: 99999999, Login: "mock-user", Name: ptr("Mock User"), Email: ptr("mock@qq.com")}, nil
 	}
 	if c.cfg.ClientID == "" || c.cfg.ClientSecret == "" {

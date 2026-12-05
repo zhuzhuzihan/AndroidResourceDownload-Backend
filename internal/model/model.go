@@ -64,7 +64,7 @@ type OAuthTransaction struct {
 	ID                 string     `gorm:"primaryKey;size:36"`
 	StateHash          string     `gorm:"size:64;not null;uniqueIndex" json:"-"`
 	AppState           string     `gorm:"size:128;not null" json:"-"`
-	CodeChallenge      string     `gorm:"size:64;not null" json:"-"`
+	CodeChallenge      string     `gorm:"size:128;not null" json:"-"`
 	Status             string     `gorm:"size:24;not null;index"`
 	UserID             *string    `gorm:"size:36;index"`
 	CompletionCodeHash *string    `gorm:"size:64;uniqueIndex" json:"-"`
@@ -80,10 +80,10 @@ func (OAuthTransaction) TableName() string { return "oauth_transactions" }
 // EmailVerificationCode mirrors 后端.md §14.3.
 type EmailVerificationCode struct {
 	ID         string     `gorm:"primaryKey;size:36" json:"id"`
-	Email      string     `gorm:"size:255;not null;index" json:"email"`
+	Email      string     `gorm:"size:255;not null;index;index:idx_evc_email_expires,priority:1" json:"email"`
 	CodeHash   string     `gorm:"size:255;not null" json:"-"`
 	Purpose    string     `gorm:"size:20;not null;default:LOGIN" json:"purpose"`
-	ExpiresAt  time.Time  `gorm:"not null;index" json:"expires_at"`
+	ExpiresAt  time.Time  `gorm:"not null;index;index:idx_evc_email_expires,priority:2" json:"expires_at"`
 	ConsumedAt *time.Time `json:"consumed_at,omitempty"`
 	Attempts   int        `gorm:"not null;default:0" json:"attempts"`
 	CreatedAt  time.Time  `json:"created_at"`
@@ -132,15 +132,18 @@ type UpdateURLLog struct {
 	ID           string    `gorm:"primaryKey;size:36" json:"id"`
 	UserID       *string   `gorm:"size:36;index" json:"user_id,omitempty"`
 	VersionCode  *int64    `json:"version_code,omitempty"`
+	// EncryptedURL stores a non-reversible digest of the issuance string
+	// ("sha256:<hex>"), never the issuance itself: the raw value is a
+	// single-use bearer token for POST /update/resolve.
 	EncryptedURL string    `gorm:"type:text" json:"encrypted_url"`
-	Resolved     bool      `gorm:"not null;default:false" json:"resolved"`
+	Resolved     bool      `gorm:"not null;default:false;index:idx_uul_resolved_created,priority:1" json:"resolved"`
 	// JTI is unique: the index (not just the pre-insert check) arbitrates
 	// concurrent resolves of the same issuance.
 	JTI          *string   `gorm:"size:64;uniqueIndex" json:"jti,omitempty"`
 	KeyType      *string   `gorm:"size:64" json:"key_type,omitempty"`
 	IP           *string   `gorm:"size:64" json:"ip,omitempty"`
 	UserAgent    *string   `gorm:"type:text" json:"user_agent,omitempty"`
-	CreatedAt    time.Time `gorm:"index" json:"created_at"`
+	CreatedAt    time.Time `gorm:"index;index:idx_uul_resolved_created,priority:2" json:"created_at"`
 }
 
 func (UpdateURLLog) TableName() string { return "update_url_logs" }
@@ -163,14 +166,17 @@ func (WebDAVCredentialLog) TableName() string { return "webdav_credential_logs" 
 type AuditLog struct {
 	ID           string    `gorm:"primaryKey;size:36" json:"id"`
 	UserID       *string   `gorm:"size:36;index" json:"user_id,omitempty"`
-	Action       string    `gorm:"size:50;not null;index" json:"action"`
+	Action       string    `gorm:"size:50;not null;index;index:idx_al_action_created,priority:1" json:"action"`
 	ResourceType *string   `gorm:"size:50" json:"resource_type,omitempty"`
 	Method       *string   `gorm:"size:20" json:"method,omitempty"`
 	Path         *string   `gorm:"type:text" json:"path,omitempty"`
 	StatusCode   *int      `json:"status_code,omitempty"`
+	// Detail carries the per-event extras (login method, masked email, failure
+	// reason) as a bounded "key=value" string.
+	Detail       *string   `gorm:"type:text" json:"detail,omitempty"`
 	IP           *string   `gorm:"size:64" json:"ip,omitempty"`
 	UserAgent    *string   `gorm:"type:text" json:"user_agent,omitempty"`
-	CreatedAt    time.Time `gorm:"index" json:"created_at"`
+	CreatedAt    time.Time `gorm:"index;index:idx_al_action_created,priority:2" json:"created_at"`
 }
 
 func (AuditLog) TableName() string { return "audit_logs" }

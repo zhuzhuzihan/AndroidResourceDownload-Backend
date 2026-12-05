@@ -1,12 +1,24 @@
 package repository
 
 import (
+	"errors"
 	"time"
 
 	"gorm.io/gorm"
 
 	"resdownload.com/backend/internal/model"
 )
+
+// maxAggregationRows bounds how many rows an admin aggregation may pull into
+// memory. Beyond it the request fails instead of allocating hundreds of MB
+// (GET /admin/stats/issuance?days=90 or /admin/alerts/sessions?windowH=720 on
+// a busy deployment).
+const maxAggregationRows = 200_000
+
+// ErrAggregationTooLarge is returned when an aggregation window exceeds the
+// cap. The aggregation itself stays in Go so it behaves identically on SQLite
+// and PostgreSQL; the cap keeps the memory profile bounded.
+var ErrAggregationTooLarge = errors.New("repository: aggregation window too large")
 
 // UpdateLogRepo persists update_url_logs.
 type UpdateLogRepo struct{ db *gorm.DB }
@@ -56,14 +68,22 @@ func (r *UpdateLogRepo) List(f UpdateLogFilter, limit, offset int) ([]model.Upda
 	return out, total, nil
 }
 
-// FetchSince returns (created_at, key_type, resolved) rows for aggregation.
-// Callers aggregate in Go so the query stays portable across SQLite/PG.
+// FetchSince returns (created_at, key_type, resolved) rows for aggregation,
+// bounded by maxAggregationRows.
 func (r *UpdateLogRepo) FetchSince(since time.Time) ([]model.UpdateURLLog, error) {
 	var out []model.UpdateURLLog
 	err := r.db.Model(&model.UpdateURLLog{}).
 		Select("created_at", "key_type", "resolved").
-		Where("created_at >= ?", since).Find(&out).Error
-	return out, err
+		Where("created_at >= ?", since).
+		Limit(maxAggregationRows + 1).
+		Find(&out).Error
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > maxAggregationRows {
+		return nil, ErrAggregationTooLarge
+	}
+	return out, nil
 }
 
 // CredentialLogRepo persists webdav_credential_logs.
@@ -101,18 +121,49 @@ func (r *CredentialLogRepo) List(f CredentialLogFilter, limit, offset int) ([]mo
 	return out, total, nil
 }
 
-// FetchSince returns minimal rows for session/IP aggregation (see LoginHit
-// pattern below): callers aggregate in Go for SQLite/PG portability.
+// FetchSince returns the minimal projection for issuance statistics, bounded
+// by maxAggregationRows.
 func (r *CredentialLogRepo) FetchSince(since time.Time) ([]model.WebDAVCredentialLog, error) {
 	var out []model.WebDAVCredentialLog
 	err := r.db.Model(&model.WebDAVCredentialLog{}).
-		Select("user_id", "ip", "created_at", "key_type").
-		Where("created_at >= ?", since).Find(&out).Error
-	return out, err
+		Select("created_at", "key_type").
+		Where("created_at >= ?", since).
+		Limit(maxAggregationRows + 1).
+		Find(&out).Error
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > maxAggregationRows {
+		return nil, ErrAggregationTooLarge
+	}
+	return out, nil
+}
+
+// FetchIPHits returns the (user_id, ip, created_at) projection used by the
+// session alert, bounded by maxAggregationRows.
+func (r *CredentialLogRepo) FetchIPHits(since time.Time) ([]model.WebDAVCredentialLog, error) {
+	var out []model.WebDAVCredentialLog
+	err := r.db.Model(&model.WebDAVCredentialLog{}).
+		Select("user_id", "ip", "created_at").
+		Where("created_at >= ?", since).
+		Limit(maxAggregationRows + 1).
+		Find(&out).Error
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > maxAggregationRows {
+		return nil, ErrAggregationTooLarge
+	}
+	return out, nil
 }
 
 // AuditLogRepo persists audit_logs.
 type AuditLogRepo struct{ db *gorm.DB }
+
+// WithTx returns a copy of the repo bound to tx.
+func (r *AuditLogRepo) WithTx(tx *gorm.DB) *AuditLogRepo {
+	return &AuditLogRepo{db: tx}
+}
 
 func (r *AuditLogRepo) Create(l *model.AuditLog) error { return r.db.Create(l).Error }
 
@@ -157,11 +208,20 @@ type LoginHit struct {
 	CreatedAt time.Time
 }
 
-// LoginHitsSince returns successful-login (user_id, ip) pairs in window.
+// LoginHitsSince returns successful-login (user_id, ip) pairs in the window,
+// bounded by maxAggregationRows.
 func (r *AuditLogRepo) LoginHitsSince(since time.Time) ([]LoginHit, error) {
 	var out []LoginHit
 	err := r.db.Model(&model.AuditLog{}).
 		Select("user_id", "ip", "created_at").
-		Where("action = ? AND created_at >= ?", "login_success", since).Find(&out).Error
-	return out, err
+		Where("action = ? AND created_at >= ?", "login_success", since).
+		Limit(maxAggregationRows + 1).
+		Find(&out).Error
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > maxAggregationRows {
+		return nil, ErrAggregationTooLarge
+	}
+	return out, nil
 }

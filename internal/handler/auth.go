@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -12,6 +14,7 @@ import (
 	"resdownload.com/backend/internal/dto"
 	"resdownload.com/backend/internal/middleware"
 	"resdownload.com/backend/internal/pkg/response"
+	"resdownload.com/backend/internal/ratelimit"
 	"resdownload.com/backend/internal/service"
 )
 
@@ -20,7 +23,7 @@ type AuthHandler struct {
 	auth        *service.AuthService
 	qq          *service.QqAuthService
 	githubOAuth *service.GithubOAuthService
-	limiter     any
+	limiter     ratelimit.Limiter
 	cfg         *config.Config
 	log         *slog.Logger
 }
@@ -28,7 +31,7 @@ type AuthHandler struct {
 // NewAuthHandler constructs an AuthHandler. The limiter argument is
 // accepted so future per-route limits can be added without changing the
 // constructor signature.
-func NewAuthHandler(auth *service.AuthService, limiter any, cfg *config.Config, log *slog.Logger, qq *service.QqAuthService, githubOAuth ...*service.GithubOAuthService) *AuthHandler {
+func NewAuthHandler(auth *service.AuthService, limiter ratelimit.Limiter, cfg *config.Config, log *slog.Logger, qq *service.QqAuthService, githubOAuth ...*service.GithubOAuthService) *AuthHandler {
 	h := &AuthHandler{auth: auth, limiter: limiter, cfg: cfg, log: log, qq: qq}
 	if len(githubOAuth) > 0 {
 		h.githubOAuth = githubOAuth[0]
@@ -40,29 +43,50 @@ func NewAuthHandler(auth *service.AuthService, limiter any, cfg *config.Config, 
 func (h *AuthHandler) SendEmailCode(c *gin.Context) {
 	var req dto.EmailCodeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		writeBadRequest(c, 0, "invalid_request")
+		writeBadRequest(c, response.CodeInvalidRequest, "invalid_request")
 		return
 	}
-	ttl, err := h.auth.SendEmailCode(c.Request.Context(), req.Email)
+	ttl, err := h.auth.SendEmailCode(requestContext(c), req.Email)
 	if err != nil {
 		logRequestError(h.log, c, "send_email_code", err)
-		response.Fail(c, err)
+		if errors.Is(err, service.ErrEmailDelivery) {
+			// The code was never handed to the mail transport; say so instead
+			// of returning a success envelope the user cannot act on.
+			response.Fail(c, response.ErrEmailSendFailed)
+			return
+		}
+		h.failWithRateLimitHint(c, err)
 		return
 	}
 	response.OK(c, dto.EmailCodeResult{ExpiresIn: int(ttl.Seconds())})
+}
+
+// failWithRateLimitHint writes the error envelope and, for per-address OTP
+// limits enforced inside the service, the matching Retry-After header.
+func (h *AuthHandler) failWithRateLimitHint(c *gin.Context, err error) {
+	if errors.Is(err, response.ErrRateLimited) && h.limiter != nil {
+		if d := h.limiter.RetryAfter("email_code_per_email"); d > 0 {
+			secs := int(d / time.Second)
+			if secs < 1 {
+				secs = 1
+			}
+			c.Header("Retry-After", strconv.Itoa(secs))
+		}
+	}
+	response.Fail(c, err)
 }
 
 // EmailLogin handles POST /api/v1/auth/email/login.
 func (h *AuthHandler) EmailLogin(c *gin.Context) {
 	var req dto.EmailLoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		writeBadRequest(c, 0, "invalid_request")
+		writeBadRequest(c, response.CodeInvalidRequest, "invalid_request")
 		return
 	}
-	result, err := h.auth.EmailLogin(c.Request.Context(), req.Email, req.Code, req.DeviceID)
+	result, err := h.auth.EmailLogin(requestContext(c), req.Email, req.Code, req.DeviceID)
 	if err != nil {
 		logRequestError(h.log, c, "email_login", err)
-		response.Fail(c, err)
+		h.failWithRateLimitHint(c, err)
 		return
 	}
 	response.OK(c, result)
@@ -76,10 +100,10 @@ func (h *AuthHandler) QqLogin(c *gin.Context) {
 	}
 	var req dto.QqLoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		writeBadRequest(c, 0, "invalid_request")
+		writeBadRequest(c, response.CodeInvalidRequest, "invalid_request")
 		return
 	}
-	result, err := h.qq.Login(c.Request.Context(), req.AccessToken, req.OpenID, req.DeviceID)
+	result, err := h.qq.Login(requestContext(c), req.AccessToken, req.OpenID, req.DeviceID)
 	if err != nil {
 		logRequestError(h.log, c, "qq_login", err)
 		response.Fail(c, err)
@@ -139,10 +163,10 @@ func (h *AuthHandler) GithubComplete(c *gin.Context) {
 	}
 	var req dto.GitHubCompleteRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		writeBadRequest(c, 0, "invalid_request")
+		writeBadRequest(c, response.CodeInvalidRequest, "invalid_request")
 		return
 	}
-	result, err := h.githubOAuth.Complete(c.Request.Context(), req.Code, req.CodeVerifier, req.DeviceID, time.Now())
+	result, err := h.githubOAuth.Complete(requestContext(c), req.Code, req.CodeVerifier, req.DeviceID, time.Now())
 	if err != nil {
 		response.Fail(c, response.ErrGithubAuthFailed)
 		return
@@ -154,10 +178,10 @@ func (h *AuthHandler) GithubComplete(c *gin.Context) {
 func (h *AuthHandler) Refresh(c *gin.Context) {
 	var req dto.RefreshTokenRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		writeBadRequest(c, 0, "invalid_request")
+		writeBadRequest(c, response.CodeInvalidRequest, "invalid_request")
 		return
 	}
-	result, err := h.auth.Refresh(req.RefreshToken)
+	result, err := h.auth.Refresh(requestContext(c), req.RefreshToken)
 	if err != nil {
 		logRequestError(h.log, c, "refresh", err)
 		response.Fail(c, err)
@@ -171,7 +195,7 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 	uid := middleware.UserIDFromContext(c)
 	var req dto.RefreshTokenRequest
 	_ = c.ShouldBindJSON(&req) // body is optional
-	if err := h.auth.Logout(c.Request.Context(), uid, req.RefreshToken); err != nil {
+	if err := h.auth.Logout(requestContext(c), uid, req.RefreshToken); err != nil {
 		logRequestError(h.log, c, "logout", err)
 		response.Fail(c, err)
 		return

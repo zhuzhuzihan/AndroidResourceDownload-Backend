@@ -34,3 +34,16 @@ func (r *RefreshTokenRepo) Revoke(hash string, now time.Time) error {
 		Where("token_hash = ? AND revoked_at IS NULL", hash).
 		Update("revoked_at", now).Error
 }
+
+// RevokeOnce revokes a token that is still active and reports whether this
+// caller won the race. Rotation relies on it: two concurrent refreshes of the
+// same token must not both mint a session.
+func (r *RefreshTokenRepo) RevokeOnce(hash string, now time.Time) (bool, error) {
+	res := r.db.Model(&model.RefreshToken{}).
+		Where("token_hash = ? AND revoked_at IS NULL AND expires_at > ?", hash, now).
+		Update("revoked_at", now)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected == 1, nil
+}

@@ -17,11 +17,11 @@ import (
 	"resdownload.com/backend/internal/repository"
 )
 
-// CredentialService builds and decrypts WebDAV credentials.
+// CredentialService builds WebDAV credential payloads and seals them for
+// clients.
 type CredentialService struct {
-	suite       *crypto.Suite
-	cfg         WebDAVConfigProvider
-	logs        *repository.CredentialLogRepo
+	cfg  WebDAVConfigProvider
+	logs *repository.CredentialLogRepo
 }
 
 // WebDAVConfigProvider is the slice of config the service needs.
@@ -31,18 +31,18 @@ type WebDAVConfigProvider interface {
 }
 
 // NewCredentialService builds a CredentialService.
-func NewCredentialService(suite *crypto.Suite, cfg WebDAVConfigProvider, logs *repository.CredentialLogRepo) *CredentialService {
-	return &CredentialService{suite: suite, cfg: cfg, logs: logs}
+func NewCredentialService(cfg WebDAVConfigProvider, logs *repository.CredentialLogRepo) *CredentialService {
+	return &CredentialService{cfg: cfg, logs: logs}
 }
 
-// BuildPayload composes the plaintext credential payload for the role and
-// returns both the decrypted shape (used by tests and the legacy plaintext
-// response) and the server-suite envelope (kept for audit/debug; the ECDH
-// client branch in IssueEncrypted seals via ecdh.go instead).
-func (s *CredentialService) BuildPayload(role model.Role) (*dto.CredentialPayload, *crypto.Encrypted, error) {
+// BuildPayload composes the plaintext credential payload for the role. The
+// payload is only ever returned inside an ECDH envelope (or, for legacy
+// clients, over HTTPS); the server-side suite is not used here because that
+// envelope had no consumer and could be replayed into /update/resolve.
+func (s *CredentialService) BuildPayload(role model.Role) (*dto.CredentialPayload, error) {
 	username, password, root, ttl := s.cfg.ForUser(role)
 	if username == "" || password == "" {
-		return nil, nil, errors.New("credential_service: webdav account not configured for role")
+		return nil, errors.New("credential_service: webdav account not configured for role")
 	}
 	now := time.Now()
 	expiresAt := now.Add(ttl).Unix()
@@ -51,7 +51,7 @@ func (s *CredentialService) BuildPayload(role model.Role) (*dto.CredentialPayloa
 	if role == model.RoleAdmin {
 		permission = "READ_WRITE"
 	}
-	payload := &dto.CredentialPayload{
+	return &dto.CredentialPayload{
 		BaseURL:    s.cfg.BaseURL(),
 		Username:   username,
 		Password:   password,
@@ -59,24 +59,15 @@ func (s *CredentialService) BuildPayload(role model.Role) (*dto.CredentialPayloa
 		Permission: permission,
 		ExpiresAt:  expiresAt,
 		JTI:        jti,
-	}
-	plaintext, err := json.Marshal(payload)
-	if err != nil {
-		return nil, nil, fmt.Errorf("credential_service: marshal: %w", err)
-	}
-	enc, err := s.suite.Encrypt(plaintext, expiresAt)
-	if err != nil {
-		return nil, nil, fmt.Errorf("credential_service: encrypt: %w", err)
-	}
-	return payload, enc, nil
+	}, nil
 }
 
 // IssuePlaintext is the legacy plaintext /webdav/credential body (HTTPS,
 // JSON), kept for clients that do not send clientPublicKey.
-func (s *CredentialService) IssuePlaintext(role model.Role) (*dto.CredentialResponse, *crypto.Encrypted, error) {
-	payload, enc, err := s.BuildPayload(role)
+func (s *CredentialService) IssuePlaintext(role model.Role) (*dto.CredentialResponse, error) {
+	payload, err := s.BuildPayload(role)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	return &dto.CredentialResponse{
 		BaseURL:    payload.BaseURL,
@@ -85,7 +76,7 @@ func (s *CredentialService) IssuePlaintext(role model.Role) (*dto.CredentialResp
 		RootPath:   payload.RootPath,
 		Permission: payload.Permission,
 		ExpiresAt:  payload.ExpiresAt,
-	}, enc, nil
+	}, nil
 }
 
 // IssueEncrypted seals the credential payload for the holder of the
@@ -96,7 +87,7 @@ func (s *CredentialService) IssueEncrypted(role model.Role, clientPubB64 string)
 	if err != nil {
 		return nil, fmt.Errorf("credential_service: decode client key: %w", err)
 	}
-	payload, _, err := s.BuildPayload(role)
+	payload, err := s.BuildPayload(role)
 	if err != nil {
 		return nil, err
 	}

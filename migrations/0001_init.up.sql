@@ -82,6 +82,8 @@ CREATE TABLE IF NOT EXISTS update_url_logs (
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_uul_user_id ON update_url_logs(user_id);
+CREATE INDEX IF NOT EXISTS idx_uul_created_at ON update_url_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_uul_resolved_created ON update_url_logs(resolved, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_uul_jti ON update_url_logs(jti);
 
 CREATE TABLE IF NOT EXISTS webdav_credential_logs (
@@ -104,9 +106,11 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     method        VARCHAR(20),
     path          TEXT,
     status_code   INT,
+    detail        TEXT,
     ip            VARCHAR(64),
     user_agent    TEXT,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_al_user_id ON audit_logs(user_id);
 CREATE INDEX IF NOT EXISTS idx_al_action ON audit_logs(action);
+CREATE INDEX IF NOT EXISTS idx_al_action_created ON audit_logs(action, created_at);

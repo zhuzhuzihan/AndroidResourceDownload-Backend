@@ -5,7 +5,8 @@ services:
     environment:
       POSTGRES_DB: webdavbox
       POSTGRES_USER: webdavbox
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-webdavbox}
+      # Fail fast instead of booting with a well-known default password.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -40,7 +41,10 @@ services:
       - ../.env
     environment:
       DATABASE_DRIVER: postgres
-      DATABASE_URL: postgres://webdavbox:${POSTGRES_PASSWORD:-webdavbox}@postgres:5432/webdavbox?sslmode=disable
+      DATABASE_URL: postgres://webdavbox:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/webdavbox?sslmode=disable
+      # Without this every request looks like it comes from the nginx
+      # container, which collapses the per-IP rate limits.
+      SERVER_TRUSTED_PROXIES: ${SERVER_TRUSTED_PROXIES:-172.16.0.0/12}
     expose:
       - "8080"
 

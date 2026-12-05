@@ -39,7 +39,7 @@ func (h *UpdateHandler) Info(c *gin.Context) {
 func (h *UpdateHandler) Resolve(c *gin.Context) {
 	var req dto.UpdateResolveRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		writeBadRequest(c, 0, "invalid_request")
+		writeBadRequest(c, response.CodeInvalidRequest, "invalid_request")
 		return
 	}
 	uid := middleware.UserIDFromContext(c)

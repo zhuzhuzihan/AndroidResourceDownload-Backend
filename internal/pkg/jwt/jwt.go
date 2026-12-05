@@ -24,10 +24,10 @@ type Issuer struct {
 	issuer string
 }
 
-// NewIssuer builds an Issuer. Secret must be at least 16 bytes.
+// NewIssuer builds an Issuer. Secret must be at least 32 bytes.
 func NewIssuer(secret, issuer string) (*Issuer, error) {
-	if len(secret) < 16 {
-		return nil, errors.New("jwt: secret must be at least 16 bytes")
+	if len(secret) < 32 {
+		return nil, errors.New("jwt: secret must be at least 32 bytes")
 	}
 	if issuer == "" {
 		issuer = "webdavbox"
@@ -55,14 +55,20 @@ func (i *Issuer) Sign(userID, role, tokenType, jti string, ttl time.Duration) (s
 	return tok.SignedString(i.secret)
 }
 
-// Verify parses the token and returns the claims on success.
+// Verify parses the token and returns the claims on success. The signing
+// method, the issuer and the expiry are all validated; a small leeway absorbs
+// clock skew between the signer and this process.
 func (i *Issuer) Verify(token string) (*Claims, error) {
 	parsed, err := jwt.ParseWithClaims(token, &Claims{}, func(t *jwt.Token) (any, error) {
 		if t.Method.Alg() != jwt.SigningMethodHS256.Alg() {
 			return nil, fmt.Errorf("unexpected signing method: %v", t.Method.Alg())
 		}
 		return i.secret, nil
-	})
+	},
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithIssuer(i.issuer),
+		jwt.WithLeeway(30*time.Second),
+	)
 	if err != nil {
 		return nil, err
 	}

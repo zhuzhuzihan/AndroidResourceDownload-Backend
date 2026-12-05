@@ -16,6 +16,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -33,19 +36,63 @@ import (
 	"resdownload.com/backend/internal/service"
 )
 
+// capturingMailer records the last delivered message so tests complete the OTP
+// flow with the code the endpoint actually sent (instead of issuing a second
+// code behind the endpoint's back).
+type capturingMailer struct {
+	mu       sync.Mutex
+	to       string
+	body     string
+	failWith error
+}
+
+func (m *capturingMailer) Send(_ context.Context, to, subject, body string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failWith != nil {
+		return m.failWith
+	}
+	m.to = to
+	m.body = body
+	return nil
+}
+
+func (m *capturingMailer) lastTo() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.to
+}
+
+var otpPattern = regexp.MustCompile(`\b(\d{6})\b`)
+
+func (m *capturingMailer) code(t *testing.T) string {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	match := otpPattern.FindStringSubmatch(m.body)
+	require.Len(t, match, 2, "no 6-digit code in delivered mail: %q", m.body)
+	return match[1]
+}
+
 // testEnv wires a complete backend against a temporary SQLite DB.
 type testEnv struct {
 	router *gin.Engine
 	cfg    *config.Config
 	repos  *repository.Repos
 	emails *service.EmailService
-	// lastOTP is the OTP that the console-mode email service would have
-	// "sent" for the most recent SendEmailCode call. Populated by
-	// otpCapturingEmails.
-	lastOTP string
+	mailer *capturingMailer
 }
 
 func newTestEnv(t *testing.T) *testEnv { return newTestEnvWithLogger(t, slogDiscard()) }
+
+// newTestEnvWith applies extra environment overrides before building the env.
+func newTestEnvWith(t *testing.T, extra map[string]string) *testEnv {
+	t.Helper()
+	for k, v := range extra {
+		t.Setenv(k, v)
+	}
+	return newTestEnv(t)
+}
 
 func newTestEnvWithLogger(t *testing.T, log *slog.Logger) *testEnv {
 	t.Helper()
@@ -55,16 +102,30 @@ func newTestEnvWithLogger(t *testing.T, log *slog.Logger) *testEnv {
 	dbPath := filepath.Join(dir, "test.db")
 
 	t.Setenv("APP_ENV", "test")
-	t.Setenv("DATABASE_DRIVER", "sqlite")
-	t.Setenv("DATABASE_URL", dbPath)
+	// TEST_DATABASE_DRIVER=postgres runs the same suite against PostgreSQL
+	// (used by the CI postgres job); the default stays SQLite.
+	driver := os.Getenv("TEST_DATABASE_DRIVER")
+	if driver == "" {
+		driver = "sqlite"
+	}
+	dbURL := dbPath
+	if driver == "postgres" {
+		dbURL = os.Getenv("TEST_DATABASE_URL")
+		require.NotEmpty(t, dbURL, "TEST_DATABASE_URL is required when TEST_DATABASE_DRIVER=postgres")
+	}
+	t.Setenv("DATABASE_DRIVER", driver)
+	t.Setenv("DATABASE_URL", dbURL)
 	t.Setenv("JWT_SECRET", "test-secret-32-bytes-or-more-aaaa")
 	t.Setenv("CREDENTIAL_SECRET", "test-cred-secret-32-bytes-aaaaaaaa")
 	t.Setenv("UPDATE_URL_SECRET", "test-update-secret-32-bytes-aaaaaa")
 	t.Setenv("EMAIL_MODE", "console")
 	t.Setenv("GITHUB_MOCK", "true")
-	t.Setenv("ALLOWED_EMAIL_DOMAINS", "qq.com,admin.example.com")
 	t.Setenv("ADMIN_EMAIL_DOMAINS", "admin.example.com")
 	t.Setenv("SERVER_PORT", "0")
+	// One connection keeps SQLite writes deterministic under the concurrent
+	// tests (no "database is locked").
+	t.Setenv("DATABASE_MAX_OPEN_CONNS", "1")
+	t.Setenv("DATABASE_MAX_IDLE_CONNS", "1")
 
 	cfg, err := config.Load("")
 	require.NoError(t, err)
@@ -79,35 +140,43 @@ func newTestEnvWithLogger(t *testing.T, log *slog.Logger) *testEnv {
 	suite := crypto.NewSuite(cfg.Credential.Secret, cfg.Update.Secret)
 	roles := service.NewRoleService(cfg.UserEmailDomains, cfg.AdminEmailDomains)
 	tokens := service.NewTokenService(issuer, cfg.JWT.AccessTTLSeconds, cfg.JWT.RefreshTTLDays, repos.RefreshTokens)
-	emails := service.NewEmailService(&cfg.Email, repos.EmailCodes, log)
+	mailer := &capturingMailer{}
+	emails := service.NewEmailServiceWithMailer(&cfg.Email, repos.EmailCodes, log, mailer)
 	github := service.NewGitHubClient(&cfg.Github)
-	credSvc := service.NewCredentialService(suite, service.NewWebDAVConfigAdapter(&cfg.WebDAV), repos.CredentialLogs)
+	credSvc := service.NewCredentialService(service.NewWebDAVConfigAdapter(&cfg.WebDAV), repos.CredentialLogs)
 	updateSvc := service.NewUpdateService(suite, repos.AppVersions, repos.UpdateURLLogs, cfg.Update.TTLSeconds)
-	authSvc := service.NewAuthService(repos.Users, repos.Identities, repos.AdminGithub, tokens, roles, emails, github, repos.AuditLogs, log)
 	limiter := ratelimit.NewInMemory(ratelimit.DefaultRules()...)
-	adminSvc := service.NewAdminService(repos.AppVersions, repos.UpdateURLLogs, repos.CredentialLogs, repos.AuditLogs)
+	authSvc := service.NewAuthService(repos.Users, repos.Identities, repos.AdminGithub, tokens, roles, emails, github, repos.AuditLogs, log, limiter)
+	adminSvc := service.NewAdminService(db, repos.AppVersions, repos.UpdateURLLogs, repos.CredentialLogs, repos.AuditLogs)
 
 	r := gin.New()
+	// No proxy is trusted in tests: the client IP is the connection's
+	// RemoteAddr, so a forged X-Forwarded-For cannot influence rate limits or
+	// audit rows.
+	require.NoError(t, r.SetTrustedProxies(nil))
+	r.Use(middleware.BodyLimit(64 << 10))
 	r.Use(middleware.TraceID())
 	r.Use(middleware.Recovery(log))
 	r.Use(middleware.RequestLogger(log))
 	r.Use(middleware.CORS())
 
 	app.RegisterRoutes(r, &app.Deps{
-		Config:      cfg,
-		Logger:      log,
-		JWTIssuer:   issuer,
-		Limiter:     limiter,
-		Auth:        authSvc,
-		Credentials: credSvc,
-		Updates:     updateSvc,
-		Tokens:      tokens,
-		GithubOAuth: service.NewGithubOAuthService(authSvc, github, repos.OAuthTransactions, &cfg.Github),
-		Qq:          service.NewQqAuthService(authSvc, service.NewQqClient(&cfg.Qq)),
-		Admin:       adminSvc,
+		Config:           cfg,
+		Logger:           log,
+		JWTIssuer:        issuer,
+		Limiter:          limiter,
+		Users:            repos.Users,
+		RateLimitEnabled: true,
+		Auth:             authSvc,
+		Credentials:      credSvc,
+		Updates:          updateSvc,
+		Tokens:           tokens,
+		GithubOAuth:      service.NewGithubOAuthService(authSvc, github, repos.OAuthTransactions, &cfg.Github),
+		Qq:               service.NewQqAuthService(authSvc, service.NewQqClient(&cfg.Qq)),
+		Admin:            adminSvc,
 	})
 
-	return &testEnv{router: r, cfg: cfg, repos: repos, emails: emails}
+	return &testEnv{router: r, cfg: cfg, repos: repos, emails: emails, mailer: mailer}
 }
 
 // doJSON sends a JSON request and decodes the response envelope.
@@ -385,14 +454,9 @@ func TestGithubLoginMock(t *testing.T) {
 
 func readLatestOTPCode(t *testing.T, env *testEnv, email string) string {
 	t.Helper()
-	// The OTP service stores bcrypt(plaintext), so we cannot read the
-	// plaintext back from the DB. Instead, generate a *fresh* code via
-	// the service — the previous HTTP code request is irrelevant once we
-	// know we're driving the test from Go. The new code is the one we
-	// use to call /auth/email/login below.
-	code, _, err := env.emails.Generate(context.Background(), email)
-	require.NoError(t, err)
-	return code
+	require.Equal(t, strings.ToLower(strings.TrimSpace(email)), env.mailer.lastTo(),
+		"mail was not delivered to the requested address")
+	return env.mailer.code(t)
 }
 
 func splitDots(s string) []string {

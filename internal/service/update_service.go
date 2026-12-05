@@ -1,7 +1,9 @@
 package service
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,7 +56,7 @@ func (s *UpdateService) Info() (*dto.UpdateInfoResponse, error) {
 	if err != nil {
 		return nil, fmt.Errorf("update_service: marshal: %w", err)
 	}
-	enc, err := s.suite.Encrypt(plaintext, expiresAt)
+	enc, err := s.suite.Encrypt(plaintext, expiresAt, crypto.PurposeUpdateURL)
 	if err != nil {
 		return nil, fmt.Errorf("update_service: encrypt: %w", err)
 	}
@@ -91,7 +93,7 @@ func (s *UpdateService) Resolve(encStr string, userID, ip, userAgent string) (*d
 		ID:           uuid.NewString(),
 		UserID:       nullableString(userID),
 		VersionCode:  &payload.VersionCode,
-		EncryptedURL: encStr,
+		EncryptedURL: issuanceDigest(encStr),
 		Resolved:     resolved,
 		JTI:          nullableString(payload.JTI),
 		IP:           nullableString(ip),
@@ -115,7 +117,8 @@ func (s *UpdateService) Resolve(encStr string, userID, ip, userAgent string) (*d
 func (s *UpdateService) ResolveEncrypted(encStr, clientPubB64, userID, ip, userAgent string) (*dto.UpdateResolveResponse, error) {
 	clientPub, err := base64.RawURLEncoding.DecodeString(clientPubB64)
 	if err != nil {
-		return nil, fmt.Errorf("update_service: decode client key: %w", err)
+		s.recordFailure(encStr, crypto.KeyTypeV1, userID, ip, userAgent)
+		return nil, ErrUpdateURLInvalid
 	}
 	payload, err := s.resolvePayload(encStr)
 	if err != nil {
@@ -140,7 +143,11 @@ func (s *UpdateService) ResolveEncrypted(encStr, clientPubB64, userID, ip, userA
 	}
 	serverPub, nonce, ct, err := crypto.SealForClient(serverPriv, clientPub, plaintext, crypto.ECDHScopeUpdate)
 	if err != nil {
-		return nil, err
+		// Malformed or weak (all-zero / low-order) client key: the contract
+		// promises update_url_invalid, and the attempt must be visible in the
+		// issuance stats as a failed resolve.
+		s.recordFailure(encStr, crypto.KeyTypeV1, userID, ip, userAgent)
+		return nil, ErrUpdateURLInvalid
 	}
 
 	resolved := true
@@ -148,7 +155,7 @@ func (s *UpdateService) ResolveEncrypted(encStr, clientPubB64, userID, ip, userA
 		ID:           uuid.NewString(),
 		UserID:       nullableString(userID),
 		VersionCode:  &payload.VersionCode,
-		EncryptedURL: encStr,
+		EncryptedURL: issuanceDigest(encStr),
 		Resolved:     resolved,
 		JTI:          nullableString(payload.JTI),
 		KeyType:      ptrStr(crypto.KeyTypeV1),
@@ -173,28 +180,42 @@ func (s *UpdateService) ResolveEncrypted(encStr, clientPubB64, userID, ip, userA
 // recordResolve persists the resolution log. The unique index on jti (not
 // just the pre-insert ExistsByJTI check) arbitrates concurrent resolves: if
 // the insert loses the race, the issuance was consumed and the caller is
-// told it expired. Genuine logging failures stay non-fatal, as before.
+// told it expired. Any other persistence failure fails closed — without the
+// consumption row the same issuance could be redeemed again.
 func recordResolve(s *UpdateService, log *model.UpdateURLLog, jti string) error {
-	if err := s.logs.Create(log); err != nil && jti != "" {
+	err := s.logs.Create(log)
+	if err == nil {
+		return nil
+	}
+	if jti != "" {
 		if used, qerr := s.logs.ExistsByJTI(jti); qerr == nil && used {
 			return ErrUpdateURLExpired
 		}
 	}
-	return nil
+	return fmt.Errorf("update_service: persist resolve log: %w", err)
 }
 
 // recordFailure persists a failed resolve attempt for ops visibility. JTI is
-// left nil so failure rows never collide with the unique single-use index.
+// left nil so failure rows never collide with the unique single-use index, and
+// only a digest of the submitted string is stored (see issuanceDigest).
 func (s *UpdateService) recordFailure(encStr, keyType, userID, ip, userAgent string) {
 	_ = s.logs.Create(&model.UpdateURLLog{
 		ID:           uuid.NewString(),
 		UserID:       nullableString(userID),
-		EncryptedURL: encStr,
+		EncryptedURL: issuanceDigest(encStr),
 		Resolved:     false,
 		KeyType:      nullableString(keyType),
 		IP:           nullableString(ip),
 		UserAgent:    nullableString(userAgent),
 	})
+}
+
+// issuanceDigest returns a non-reversible fingerprint of an issuance string.
+// The raw value is a single-use bearer token for /update/resolve, so it is
+// never persisted and never returned by the admin log API.
+func issuanceDigest(encStr string) string {
+	sum := sha256.Sum256([]byte(encStr))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // resolvePayload parses, verifies and decrypts an issuance envelope, then
@@ -205,13 +226,13 @@ func (s *UpdateService) resolvePayload(encStr string) (*dto.UpdateURLPayload, er
 		return nil, err
 	}
 	now := time.Now().Unix()
-	plaintext, err := s.suite.Decrypt(enc, now)
+	plaintext, err := s.suite.Decrypt(enc, now, crypto.PurposeUpdateURL)
 	if err != nil {
-		if errors.Is(err, crypto.ErrSignatureMismatch) {
-			return nil, ErrUpdateURLInvalid
-		}
-		if errors.Is(err, crypto.ErrDecryptionFailed) {
+		if errors.Is(err, crypto.ErrExpired) {
 			return nil, ErrUpdateURLExpired
+		}
+		if errors.Is(err, crypto.ErrSignatureMismatch) || errors.Is(err, crypto.ErrDecryptionFailed) {
+			return nil, ErrUpdateURLInvalid
 		}
 		return nil, err
 	}

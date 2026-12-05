@@ -6,8 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	mathrand "math/rand"
-	netmail "net/smtp"
+	"math/big"
 	"strings"
 	"time"
 
@@ -16,35 +15,72 @@ import (
 
 	"resdownload.com/backend/internal/config"
 	"resdownload.com/backend/internal/model"
+	"resdownload.com/backend/internal/pkg/mailer"
 	"resdownload.com/backend/internal/pkg/response"
 	"resdownload.com/backend/internal/repository"
 )
 
-// EmailService generates, stores, and verifies OTP codes.
+// EmailService generates, stores, verifies and delivers OTP codes.
 type EmailService struct {
-	cfg   *config.EmailConfig
-	codes *repository.EmailCodeRepo
-	log   *slog.Logger
+	cfg    *config.EmailConfig
+	codes  *repository.EmailCodeRepo
+	log    *slog.Logger
+	mailer mailer.Mailer
 }
 
-// NewEmailService constructs an EmailService.
+// ErrEmailDelivery marks a failure to hand the code to the mail transport.
+// Handlers map it to email_send_failed, so "200 OK but no mail was sent" can
+// no longer happen.
+var ErrEmailDelivery = errors.New("email_service: delivery failed")
+
+// NewEmailService builds the service with the transport implied by config.
 func NewEmailService(cfg *config.EmailConfig, codes *repository.EmailCodeRepo, log *slog.Logger) *EmailService {
-	return &EmailService{cfg: cfg, codes: codes, log: log}
+	return NewEmailServiceWithMailer(cfg, codes, log, mailerFromConfig(cfg, log))
 }
 
-// Generate creates a new OTP, persists its bcrypt hash, and returns the
-// plaintext (which the caller must deliver to the user) and the TTL.
+// NewEmailServiceWithMailer lets tests inject a capturing transport.
+func NewEmailServiceWithMailer(cfg *config.EmailConfig, codes *repository.EmailCodeRepo, log *slog.Logger, m mailer.Mailer) *EmailService {
+	return &EmailService{cfg: cfg, codes: codes, log: log, mailer: m}
+}
+
+func mailerFromConfig(cfg *config.EmailConfig, log *slog.Logger) mailer.Mailer {
+	if strings.EqualFold(strings.TrimSpace(cfg.Mode), "smtp") {
+		return mailer.NewSMTP(mailer.SMTPConfig{
+			Host:          cfg.SMTP.Host,
+			Port:          cfg.SMTP.Port,
+			Username:      cfg.SMTP.Username,
+			Password:      cfg.SMTP.Password,
+			From:          cfg.SMTP.From,
+			TLS:           cfg.SMTP.TLS,
+			Timeout:       time.Duration(cfg.SendTimeoutSeconds) * time.Second,
+			MaxConcurrent: cfg.MaxConcurrentSends,
+		})
+	}
+	return mailer.NewConsole(log)
+}
+
+// Generate retires any outstanding code for the address, stores a new one and
+// delivers it. It returns the plaintext code (tests only) and the TTL.
 func (s *EmailService) Generate(ctx context.Context, email string) (string, time.Duration, error) {
-	code := randomDigits(6)
+	normalized := strings.ToLower(strings.TrimSpace(email))
+	code, err := randomDigits(6)
+	if err != nil {
+		return "", 0, fmt.Errorf("email_service: code: %w", err)
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(code), bcrypt.DefaultCost)
 	if err != nil {
 		return "", 0, fmt.Errorf("email_service: hash: %w", err)
 	}
 	now := time.Now()
 	ttl := time.Duration(s.cfg.OtpTTLSeconds) * time.Second
+
+	// Only the newest code may be redeemed.
+	if err := s.codes.ConsumeAllForEmail(normalized, now); err != nil {
+		return "", 0, err
+	}
 	record := &model.EmailVerificationCode{
 		ID:        uuid.NewString(),
-		Email:     strings.ToLower(strings.TrimSpace(email)),
+		Email:     normalized,
 		CodeHash:  string(hash),
 		Purpose:   "LOGIN",
 		ExpiresAt: now.Add(ttl),
@@ -53,14 +89,18 @@ func (s *EmailService) Generate(ctx context.Context, email string) (string, time
 	if err := s.codes.Create(record); err != nil {
 		return "", 0, err
 	}
-
-	s.deliver(ctx, email, code)
+	if err := s.deliver(ctx, normalized, code, ttl); err != nil {
+		// An undelivered code must not stay redeemable.
+		if _, cerr := s.codes.ConsumeOnce(record.ID, time.Now()); cerr != nil && s.log != nil {
+			s.log.Warn("email_service: retire undelivered code failed", slog.String("err", cerr.Error()))
+		}
+		return "", 0, fmt.Errorf("%w: %v", ErrEmailDelivery, err)
+	}
 	return code, ttl, nil
 }
 
-// Verify checks the supplied plaintext against the latest unconsumed code
-// for the email. Increments attempts on mismatch and returns the appropriate
-// business error.
+// Verify checks the supplied plaintext against the latest unconsumed code for
+// the address. Consumption is atomic, so one code yields at most one session.
 func (s *EmailService) Verify(email, code string) (*model.EmailVerificationCode, error) {
 	now := time.Now()
 	normalized := strings.ToLower(strings.TrimSpace(email))
@@ -75,67 +115,48 @@ func (s *EmailService) Verify(email, code string) (*model.EmailVerificationCode,
 		return nil, response.ErrInvalidEmailCode
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(record.CodeHash), []byte(code)); err != nil {
-		_ = s.codes.IncrementAttempts(record.ID)
+		if incErr := s.codes.IncrementAttempts(record.ID); incErr != nil {
+			// Fail closed: if the counter cannot be persisted the per-code
+			// attempt cap could be bypassed.
+			return nil, incErr
+		}
 		return nil, response.ErrInvalidEmailCode
 	}
-	if err := s.codes.MarkConsumed(record.ID, now); err != nil {
+	consumed, err := s.codes.ConsumeOnce(record.ID, now)
+	if err != nil {
 		return nil, err
+	}
+	if !consumed {
+		// Another request redeemed or expired the same code first.
+		return nil, response.ErrInvalidEmailCode
 	}
 	return record, nil
 }
 
-// deliver either sends via SMTP (async) or logs the code to stdout (dev).
-func (s *EmailService) deliver(ctx context.Context, to, code string) {
-	mode := strings.ToLower(s.cfg.Mode)
-	switch mode {
-	case "", "console":
-		s.log.Info("email_service: dev OTP delivery",
-			slog.String("to", to),
-			slog.String("code", code),
-			slog.Int("ttl_seconds", s.cfg.OtpTTLSeconds),
-		)
-		return
-	case "smtp":
-		smtpCfg := s.cfg.SMTP
-		addr := fmt.Sprintf("%s:%d", smtpCfg.Host, smtpCfg.Port)
-		body := fmt.Sprintf(
-			"Subject: WebDAVBox login code\r\nFrom: %s\r\nTo: %s\r\n\r\nYour verification code is: %s\r\nIt expires in %d seconds.\r\n",
-			smtpCfg.From, to, code, s.cfg.OtpTTLSeconds,
-		)
-		var auth netmail.Auth
-		if smtpCfg.Username != "" {
-			auth = netmail.PlainAuth("", smtpCfg.Username, smtpCfg.Password, smtpCfg.Host)
-		}
-		go func() {
-			if err := netmail.SendMail(addr, auth, smtpCfg.From, []string{to}, []byte(body)); err != nil {
-				s.log.Error("email_service: smtp send failed", slog.String("err", err.Error()))
-			}
-		}()
-		_ = ctx
-		return
-	default:
-		s.log.Warn("email_service: unknown delivery mode, falling back to console",
-			slog.String("mode", mode),
-			slog.String("to", to),
-			slog.String("code", code),
-		)
+// deliver hands the code to the configured transport.
+func (s *EmailService) deliver(ctx context.Context, to, code string, ttl time.Duration) error {
+	if s.mailer == nil {
+		return errors.New("email_service: no mail transport configured")
 	}
+	subject := "WebDAVBox login code"
+	body := fmt.Sprintf(
+		"Your WebDAVBox login code is %s.\r\nIt expires in %d seconds.\r\nIf you did not request this code, ignore this message.\r\n",
+		code, int(ttl.Seconds()),
+	)
+	return s.mailer.Send(ctx, to, subject, body)
 }
 
-// ErrUnknownEmailMode is reserved for future use.
-var ErrUnknownEmailMode = errors.New("email_service: unknown delivery mode")
-
-func randomDigits(n int) string {
+// randomDigits returns n uniformly distributed decimal digits from crypto/rand.
+func randomDigits(n int) (string, error) {
 	const digits = "0123456789"
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		for i := range b {
-			b[i] = digits[mathrand.Intn(len(digits))]
+	out := make([]byte, n)
+	max := big.NewInt(int64(len(digits)))
+	for i := range out {
+		v, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			return "", err
 		}
-		return string(b)
+		out[i] = digits[v.Int64()]
 	}
-	for i, v := range b {
-		b[i] = digits[int(v)%len(digits)]
-	}
-	return string(b)
+	return string(out), nil
 }

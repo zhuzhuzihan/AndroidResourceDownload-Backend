@@ -33,10 +33,24 @@ func (r *EmailCodeRepo) LatestUnconsumed(email string, now time.Time) (*model.Em
 	return &c, nil
 }
 
-// MarkConsumed sets consumed_at = now.
-func (r *EmailCodeRepo) MarkConsumed(id string, now time.Time) error {
+// ConsumeOnce marks a code consumed only while it is still unconsumed and
+// unexpired. The boolean reports whether this caller won the race, which is
+// what makes one OTP single-use even under concurrent logins.
+func (r *EmailCodeRepo) ConsumeOnce(id string, now time.Time) (bool, error) {
+	res := r.db.Model(&model.EmailVerificationCode{}).
+		Where("id = ? AND consumed_at IS NULL AND expires_at > ?", id, now).
+		Update("consumed_at", now)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected == 1, nil
+}
+
+// ConsumeAllForEmail retires every outstanding code for an address so only
+// the newest issued code can be redeemed.
+func (r *EmailCodeRepo) ConsumeAllForEmail(email string, now time.Time) error {
 	return r.db.Model(&model.EmailVerificationCode{}).
-		Where("id = ?", id).
+		Where("email = ? AND consumed_at IS NULL", email).
 		Update("consumed_at", now).Error
 }
 

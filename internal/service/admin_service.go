@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"resdownload.com/backend/internal/dto"
 	"resdownload.com/backend/internal/model"
@@ -18,8 +19,9 @@ import (
 
 // AdminService backs the /admin/* endpoints: version publishing, issuance
 // stats, log browsing and session alerts. Every mutation writes an audit row
-// attributing the acting admin.
+// attributing the acting admin, in the same transaction as the mutation.
 type AdminService struct {
+	db       *gorm.DB
 	versions *repository.AppVersionRepo
 	updates  *repository.UpdateLogRepo
 	creds    *repository.CredentialLogRepo
@@ -28,12 +30,13 @@ type AdminService struct {
 
 // NewAdminService constructs an AdminService.
 func NewAdminService(
+	db *gorm.DB,
 	versions *repository.AppVersionRepo,
 	updates *repository.UpdateLogRepo,
 	creds *repository.CredentialLogRepo,
 	audits *repository.AuditLogRepo,
 ) *AdminService {
-	return &AdminService{versions: versions, updates: updates, creds: creds, audits: audits}
+	return &AdminService{db: db, versions: versions, updates: updates, creds: creds, audits: audits}
 }
 
 // ErrVersionExists is returned when publishing a duplicate version code.
@@ -95,10 +98,21 @@ func (s *AdminService) PublishVersion(actorID, ip, userAgent string, req dto.Cre
 		TargetURL:   target.String(),
 		CreatedAt:   time.Now(),
 	}
-	if err := s.versions.Create(v); err != nil {
+	// The audit row is part of the same transaction: a published version must
+	// never exist without a record of who published it.
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if err := s.versions.WithTx(tx).Create(v); err != nil {
+			return err
+		}
+		return s.audits.WithTx(tx).Create(auditRecord(actorID, "admin.version.publish", "app_version",
+			fmt.Sprintf("version_code=%d", v.VersionCode), ip, userAgent))
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrVersionExists
+		}
 		return nil, err
 	}
-	s.audit(actorID, "admin.version.publish", "app_version", ip, userAgent)
 	return v, nil
 }
 
@@ -118,11 +132,13 @@ func (s *AdminService) DeleteVersion(actorID, ip, userAgent string, code int64) 
 	if latest == nil || latest.VersionCode != code {
 		return ErrNotLatestVersion
 	}
-	if err := s.versions.DeleteByCode(code); err != nil {
-		return err
-	}
-	s.audit(actorID, "admin.version.delete", "app_version", ip, userAgent)
-	return nil
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := s.versions.WithTx(tx).DeleteByCode(code); err != nil {
+			return err
+		}
+		return s.audits.WithTx(tx).Create(auditRecord(actorID, "admin.version.delete", "app_version",
+			fmt.Sprintf("version_code=%d", code), ip, userAgent))
+	})
 }
 
 // IssuanceStats aggregates per-UTC-day credential/resolve volume split by
@@ -183,7 +199,9 @@ func (s *AdminService) IssuanceStats(days int) (dto.IssuanceStats, error) {
 }
 
 // SessionAlerts flags users seen from at least minIPs distinct IPs in the
-// window, using login successes and credential issuances as signals.
+// window, using login successes and credential issuances as signals. Both
+// sources are bounded by repository.maxAggregationRows, so a long window
+// cannot exhaust memory.
 func (s *AdminService) SessionAlerts(window time.Duration, minIPs int) (dto.SessionAlerts, error) {
 	if window <= 0 || window > 30*24*time.Hour {
 		return dto.SessionAlerts{}, errors.New("admin_service: window must be within 30d")
@@ -210,7 +228,7 @@ func (s *AdminService) SessionAlerts(window time.Duration, minIPs int) (dto.Sess
 	for _, l := range logins {
 		add(l.UserID, l.IP, l.CreatedAt)
 	}
-	creds, err := s.creds.FetchSince(since)
+	creds, err := s.creds.FetchIPHits(since)
 	if err != nil {
 		return dto.SessionAlerts{}, err
 	}
@@ -285,16 +303,23 @@ func (s *AdminService) ListAuditLogs(f repository.AuditLogFilter, limit, offset 
 	return dto.Page[model.AuditLog]{Items: items, Total: total}, nil
 }
 
-// audit records an admin mutation. Failures are non-fatal (the mutation
-// already succeeded); they surface via service logs.
-func (s *AdminService) audit(actorID, action, resource, ip, userAgent string) {
-	_ = s.audits.Create(&model.AuditLog{
+// auditRecord builds the audit row for an admin mutation.
+func auditRecord(actorID, action, resource, detail, ip, userAgent string) *model.AuditLog {
+	return &model.AuditLog{
 		ID:           uuid.NewString(),
 		UserID:       nullableString(actorID),
 		Action:       action,
 		ResourceType: &resource,
+		Detail:       nullableString(detail),
 		IP:           nullableString(ip),
 		UserAgent:    nullableString(userAgent),
 		CreatedAt:    time.Now(),
-	})
+	}
+}
+
+// isUniqueViolation detects a duplicate-key error on both supported drivers
+// without importing driver-specific error types.
+func isUniqueViolation(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique") || strings.Contains(msg, "duplicate")
 }

@@ -2,12 +2,14 @@
 package handler
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 
 	"resdownload.com/backend/internal/pkg/response"
+	"resdownload.com/backend/internal/service"
 )
 
 // Health returns a static "ok" payload. Useful for docker-compose health
@@ -22,8 +24,19 @@ func clientIP(c *gin.Context) string { return c.ClientIP() }
 // userAgent returns the User-Agent header or "".
 func userAgent(c *gin.Context) string { return c.GetHeader("User-Agent") }
 
-// writeBadRequest replies with a 400 using the supplied message.
+// requestContext attaches the client IP and User-Agent so service-layer audit
+// rows record them (auth_service.auditEvent reads them from the context).
+func requestContext(c *gin.Context) context.Context {
+	return service.ContextWithRequestMeta(c.Request.Context(), clientIP(c), userAgent(c))
+}
+
+// writeBadRequest replies with a 400 using the supplied message. code must be
+// a non-zero business code: clients decide success by `code == 0`, so a zero
+// code on an error envelope would read as a successful response.
 func writeBadRequest(c *gin.Context, code int, message string) {
+	if code == 0 {
+		code = response.CodeInvalidRequest
+	}
 	response.Fail(c, response.New(http.StatusBadRequest, code, message))
 }
 

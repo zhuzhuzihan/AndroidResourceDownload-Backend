@@ -60,39 +60,54 @@ func main() {
 	tokens := service.NewTokenService(issuer, cfg.JWT.AccessTTLSeconds, cfg.JWT.RefreshTTLDays, repos.RefreshTokens)
 	emails := service.NewEmailService(&cfg.Email, repos.EmailCodes, log)
 	github := service.NewGitHubClient(&cfg.Github)
-	credSvc := service.NewCredentialService(suite, service.NewWebDAVConfigAdapter(&cfg.WebDAV), repos.CredentialLogs)
+	credSvc := service.NewCredentialService(service.NewWebDAVConfigAdapter(&cfg.WebDAV), repos.CredentialLogs)
 	updateSvc := service.NewUpdateService(suite, repos.AppVersions, repos.UpdateURLLogs, cfg.Update.TTLSeconds)
-	authSvc := service.NewAuthService(repos.Users, repos.Identities, repos.AdminGithub, tokens, roles, emails, github, repos.AuditLogs, log)
+	limiter := ratelimit.NewInMemory(ratelimit.DefaultRules()...)
+	var limiterOpt []ratelimit.Limiter
+	if cfg.RateLimit.Enabled {
+		limiterOpt = append(limiterOpt, limiter)
+	}
+	authSvc := service.NewAuthService(repos.Users, repos.Identities, repos.AdminGithub, tokens, roles, emails, github, repos.AuditLogs, log, limiterOpt...)
 	githubOAuth := service.NewGithubOAuthService(authSvc, github, repos.OAuthTransactions, &cfg.Github)
 	qqAuth := service.NewQqAuthService(authSvc, service.NewQqClient(&cfg.Qq))
-	adminSvc := service.NewAdminService(repos.AppVersions, repos.UpdateURLLogs, repos.CredentialLogs, repos.AuditLogs)
-	limiter := ratelimit.NewInMemory(ratelimit.DefaultRules()...)
+	adminSvc := service.NewAdminService(db, repos.AppVersions, repos.UpdateURLLogs, repos.CredentialLogs, repos.AuditLogs)
 
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
+	// Gin's default trusts every proxy for X-Forwarded-For, which would let
+	// any caller forge the client IP used by rate limits and audit rows.
+	if err := r.SetTrustedProxies(cfg.Server.TrustedProxies); err != nil {
+		log.Error("set trusted proxies failed", slog.String("err", err.Error()))
+		os.Exit(1)
+	}
+	r.Use(middleware.BodyLimit(64 << 10))
 	r.Use(middleware.TraceID())
 	r.Use(middleware.Recovery(log))
 	r.Use(middleware.RequestLogger(log))
 	r.Use(middleware.CORS())
 
 	app.RegisterRoutes(r, &app.Deps{
-		Config:      cfg,
-		Logger:      log,
-		JWTIssuer:   issuer,
-		Limiter:     limiter,
-		Auth:        authSvc,
-		Credentials: credSvc,
-		Updates:     updateSvc,
-		Tokens:      tokens,
-		GithubOAuth: githubOAuth,
-		Qq:          qqAuth,
-		Admin:       adminSvc,
+		Config:           cfg,
+		Logger:           log,
+		JWTIssuer:        issuer,
+		Limiter:          limiter,
+		Users:            repos.Users,
+		RateLimitEnabled: cfg.RateLimit.Enabled,
+		Auth:             authSvc,
+		Credentials:      credSvc,
+		Updates:          updateSvc,
+		Tokens:           tokens,
+		GithubOAuth:      githubOAuth,
+		Qq:               qqAuth,
+		Admin:            adminSvc,
 	})
 
 	srv := &app.Server{
-		Addr:    ":" + strconv.Itoa(cfg.Server.Port),
-		Handler: r,
-		Log:     log,
+		Addr:         ":" + strconv.Itoa(cfg.Server.Port),
+		Handler:      r,
+		Log:          log,
+		ReadTimeout:  time.Duration(cfg.Server.ReadTimeoutSeconds) * time.Second,
+		WriteTimeout: time.Duration(cfg.Server.WriteTimeoutSeconds) * time.Second,
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

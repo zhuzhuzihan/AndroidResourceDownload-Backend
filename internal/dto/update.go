@@ -15,9 +15,9 @@ type UpdateInfoResponse struct {
 // Clients requesting the ECDH envelope set ClientPublicKey (+ KeyType);
 // legacy clients omit both and receive the plaintext URL.
 type UpdateResolveRequest struct {
-	EncryptedURL    string `json:"encryptedUrl" binding:"required"`
-	ClientPublicKey string `json:"clientPublicKey,omitempty"`
-	KeyType         string `json:"keyType,omitempty"`
+	EncryptedURL    string `json:"encryptedUrl" binding:"required,max=4096"`
+	ClientPublicKey string `json:"clientPublicKey,omitempty" binding:"max=128"`
+	KeyType         string `json:"keyType,omitempty" binding:"max=64"`
 }
 
 // UpdateResolveResponse is the payload returned by POST /api/v1/update/resolve.

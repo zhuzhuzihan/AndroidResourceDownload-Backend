@@ -44,6 +44,8 @@
 - `GET /api/v1/admin/logs/audit?...&action=`
   `from/to` 为 RFC3339；`limit` 上限 200。返回 `data: { items, total }`，
   按时间倒序。密码类敏感字段本来就不进库，日志可放心展示。
+  `update_url_logs.encrypted_url` 存的是签发串的 `sha256:<hex>` 摘要
+  （签发串本身是可兑换的单次令牌，不入库、不返回）。
 
 ## 红线
 

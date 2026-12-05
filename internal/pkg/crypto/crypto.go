@@ -22,6 +22,19 @@ var ErrSignatureMismatch = errors.New("crypto: signature mismatch")
 // the ciphertext is malformed.
 var ErrDecryptionFailed = errors.New("crypto: decryption failed")
 
+// ErrExpired is returned when a well-formed envelope is past its expiry. It is
+// distinct from ErrDecryptionFailed so callers can map "expired" and
+// "tampered" to different business codes.
+var ErrExpired = errors.New("crypto: envelope expired")
+
+// Purposes bind an envelope to the flow that issued it. They are used as the
+// AEAD additional data and are covered by the HMAC, so a credential envelope
+// can never be redeemed as an update URL (or the other way round).
+const (
+	PurposeCredential = "webdavbox-credential-v1"
+	PurposeUpdateURL  = "webdavbox-update-url-v1"
+)
+
 // Suite bundles the AES + HMAC secrets used by the credential / update flows.
 type Suite struct {
 	aesKey  []byte // 32 bytes
@@ -46,9 +59,10 @@ type Encrypted struct {
 	Signature  string // base64-url HMAC-SHA256
 }
 
-// Encrypt seals plaintext (JSON-encoded by the caller) with AES-256-GCM and
-// returns the encrypted envelope signed with HMAC-SHA256.
-func (s *Suite) Encrypt(plaintext []byte, expiresAt int64) (*Encrypted, error) {
+// Encrypt seals plaintext (JSON-encoded by the caller) with AES-256-GCM,
+// binding the purpose as additional data, and returns the envelope signed
+// with HMAC-SHA256 over purpose, ciphertext, nonce and expiry.
+func (s *Suite) Encrypt(plaintext []byte, expiresAt int64, purpose string) (*Encrypted, error) {
 	block, err := aes.NewCipher(s.aesKey)
 	if err != nil {
 		return nil, err
@@ -61,29 +75,31 @@ func (s *Suite) Encrypt(plaintext []byte, expiresAt int64) (*Encrypted, error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, err
 	}
-	ct := gcm.Seal(nil, nonce, plaintext, nil)
+	ct := gcm.Seal(nil, nonce, plaintext, []byte(purpose))
 
 	ctB64 := base64.RawURLEncoding.EncodeToString(ct)
-	sig := s.Sign(ctB64, expiresAt)
+	nonceB64 := base64.RawURLEncoding.EncodeToString(nonce)
+	sig := s.Sign(ctB64, nonceB64, expiresAt, purpose)
 
 	return &Encrypted{
 		Ciphertext: ctB64,
-		Nonce:      base64.RawURLEncoding.EncodeToString(nonce),
+		Nonce:      nonceB64,
 		ExpiresAt:  expiresAt,
 		Signature:  sig,
 	}, nil
 }
 
-// Decrypt verifies the signature, the expiry, then opens the AES-GCM seal.
-func (s *Suite) Decrypt(enc *Encrypted, now int64) ([]byte, error) {
+// Decrypt verifies the signature (purpose, ciphertext, nonce, expiry), then
+// the expiry, then opens the AES-GCM seal.
+func (s *Suite) Decrypt(enc *Encrypted, now int64, purpose string) ([]byte, error) {
 	if enc == nil {
 		return nil, ErrDecryptionFailed
 	}
-	if !s.Verify(enc.Ciphertext, enc.ExpiresAt, enc.Signature) {
+	if !s.Verify(enc.Ciphertext, enc.Nonce, enc.ExpiresAt, enc.Signature, purpose) {
 		return nil, ErrSignatureMismatch
 	}
 	if now > enc.ExpiresAt {
-		return nil, ErrDecryptionFailed
+		return nil, ErrExpired
 	}
 	ct, err := base64.RawURLEncoding.DecodeString(enc.Ciphertext)
 	if err != nil {
@@ -101,17 +117,22 @@ func (s *Suite) Decrypt(enc *Encrypted, now int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	pt, err := gcm.Open(nil, nonce, ct, nil)
+	pt, err := gcm.Open(nil, nonce, ct, []byte(purpose))
 	if err != nil {
 		return nil, ErrDecryptionFailed
 	}
 	return pt, nil
 }
 
-// Sign returns base64-url(HMAC-SHA256(key, ct || "." || expiresAt)).
-func (s *Suite) Sign(ctB64 string, expiresAt int64) string {
+// Sign returns base64-url(HMAC-SHA256(key, purpose || "." || ct || "." ||
+// nonce || "." || expiresAt)).
+func (s *Suite) Sign(ctB64, nonceB64 string, expiresAt int64, purpose string) string {
 	mac := hmac.New(sha256.New, s.hmacKey)
+	mac.Write([]byte(purpose))
+	mac.Write([]byte{'.'})
 	mac.Write([]byte(ctB64))
+	mac.Write([]byte{'.'})
+	mac.Write([]byte(nonceB64))
 	mac.Write([]byte{'.'})
 	var exp [8]byte
 	exp[0] = byte(expiresAt >> 56)
@@ -127,21 +148,20 @@ func (s *Suite) Sign(ctB64 string, expiresAt int64) string {
 }
 
 // Verify checks the signature with a constant-time comparison.
-func (s *Suite) Verify(ctB64 string, expiresAt int64, sigB64 string) bool {
-	expected := s.Sign(ctB64, expiresAt)
+func (s *Suite) Verify(ctB64, nonceB64 string, expiresAt int64, sigB64, purpose string) bool {
+	expected := s.Sign(ctB64, nonceB64, expiresAt, purpose)
 	if len(expected) != len(sigB64) {
 		return false
 	}
 	return hmac.Equal([]byte(expected), []byte(sigB64))
 }
 
-// RandomID returns a 16-byte URL-safe random string, suitable for jti values.
+// RandomID returns a 16-byte URL-safe random string. It is not used for
+// issuance identifiers (those use uuid.NewString) and is kept for tooling.
 func RandomID() string {
 	b := make([]byte, 16)
 	if _, err := io.ReadFull(rand.Reader, b); err != nil {
-		// rand.Reader on Linux never returns an error; fall back to a fixed
-		// marker so the caller still gets a deterministic value to log.
-		return "jti-unavailable"
+		return "random-id-unavailable"
 	}
 	return base64.RawURLEncoding.EncodeToString(b)
 }

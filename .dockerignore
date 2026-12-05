@@ -1,0 +1,16 @@
+# Keep secrets, local data and the Flutter WebUI out of the build context:
+# the Dockerfile only needs the Go module sources.
+.git
+.github
+.env
+.env.*
+!.env.example
+data/
+web/
+bin/
+dist/
+coverage.out
+coverage.html
+deployments/nginx/certs
+*.db
+*.sqlite

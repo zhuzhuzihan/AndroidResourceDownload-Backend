@@ -26,7 +26,7 @@ class ApiClient {
     Map<String, dynamic>? body,
     Map<String, String>? query,
   }) async {
-    var uri = Uri.parse('$apiBase$path');
+    var uri = Uri.parse('${_base()}$path');
     if (query != null && query.isNotEmpty) {
       uri = uri.replace(queryParameters: query);
     }
@@ -49,17 +49,42 @@ class ApiClient {
       default:
         throw StateError('unsupported method $method');
     }
-    final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+
+    // The backend answers every endpoint with {code,message,data}; anything
+    // else (proxy error page, plain-text 404) must surface as an error rather
+    // than an empty page.
+    final decoded = _decode(resp);
+
     final code = decoded['code'] as int? ?? -1;
-    if (code != 0) {
+    if (code != 0 || resp.statusCode >= 400) {
       if (code == 10001 || code == 10002) {
         sessionToken = null;
         onAuthLost?.call();
       }
-      throw ApiException(code, decoded['message'] as String? ?? 'error');
+      throw ApiException(
+        code == 0 ? resp.statusCode : code,
+        decoded['message'] as String? ?? 'error',
+      );
     }
     return decoded['data'];
   }
+
+  /// Decodes the {code,message,data} envelope, rejecting non-JSON bodies.
+  Map<String, dynamic> _decode(http.Response resp) {
+    try {
+      final raw = jsonDecode(resp.body);
+      if (raw is Map<String, dynamic>) {
+        return raw;
+      }
+    } on FormatException {
+      // fall through to the error below
+    }
+    throw ApiException(resp.statusCode, 'unexpected response (http ${resp.statusCode})');
+  }
+
+  /// Base URL without a trailing slash, so `$base$path` never doubles it.
+  String _base() =>
+      apiBase.endsWith('/') ? apiBase.substring(0, apiBase.length - 1) : apiBase;
 
   Future<dynamic> get(String path, [Map<String, String>? query]) =>
       _req('GET', path, query: query);

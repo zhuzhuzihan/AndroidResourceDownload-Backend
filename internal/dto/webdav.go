@@ -4,8 +4,8 @@ package dto
 // An empty body selects the legacy plaintext response; setting
 // ClientPublicKey (+ KeyType) selects the ECDH envelope branch.
 type CredentialRequest struct {
-	ClientPublicKey string `json:"clientPublicKey,omitempty"`
-	KeyType         string `json:"keyType,omitempty"`
+	ClientPublicKey string `json:"clientPublicKey,omitempty" binding:"max=128"`
+	KeyType         string `json:"keyType,omitempty" binding:"max=64"`
 }
 
 // CredentialPayload is the plaintext sealed inside encryptedCredential.

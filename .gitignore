@@ -12,7 +12,14 @@ data/*.sqlite-journal
 
 # Env (never commit real secrets)
 .env
+.env.local
+.env.*.local
 tmp/
+
+# TLS material for the nginx container
+deployments/nginx/certs/
+*.pem
+*.key
 
 # OS / editor
 .DS_Store
